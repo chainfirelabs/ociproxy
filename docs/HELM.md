@@ -8,16 +8,22 @@ volumes. Do not mix legacy nodes with public-v2 nodes.
 ## Primary
 
 Images are published to [GitHub Container Registry](https://github.com/chainfirelabs/ociproxy/pkgs/container/ociproxy)
-as `ghcr.io/chainfirelabs/ociproxy:1.0.3` and `ghcr.io/chainfirelabs/ociproxy/ui:1.0.3`.
+as `ghcr.io/chainfirelabs/ociproxy:1.1.0` and `ghcr.io/chainfirelabs/ociproxy/ui:1.1.0`.
 The chart defaults to both (its `appVersion`); set `image.tag` and
 `ui.image.tag` together to pin another version.
 The [README](../README.md#install-with-helm) has complete production values
 files for a primary and a replica, including Ingress and TLS.
 
+The chart is published to GHCR as an OCI artifact on every release:
+
 ```sh
-helm upgrade --install primary charts/ociproxy --namespace registry --create-namespace \
+helm upgrade --install primary oci://ghcr.io/chainfirelabs/ociproxy/charts/ociproxy \
+  --version 0.8.0 --namespace registry --create-namespace \
   -f common.yaml -f primary.yaml
 ```
+
+From a checkout of this repository, use `charts/ociproxy` in place of the
+`oci://` reference and drop `--version`.
 
 Defaults deploy one primary. The chart creates a local Secret and generates its
 administration secret and bootstrap password, preserving them across upgrades.
@@ -68,6 +74,45 @@ Docker Hub, GHCR and Quay anonymous/public/shared explicitly. New source entries
 without explicit settings default to local/private. Service credentials are
 allowed only for local sources; never attach them to shared public sources.
 Each node's local administrator may manage its own private sources in the UI.
+
+### Credentials per registry or Helm repo
+
+Give each private source its own Kubernetes Secret with `existingSecret`
+instead of inline `username`/`password`. The chart mounts each Secret read-only
+for that source alone and writes only the file paths into the node config, so
+the credentials never pass through Helm values or the chart's config Secret:
+
+```sh
+kubectl -n registry create secret generic harbor-pull-creds \
+  --type kubernetes.io/basic-auth \
+  --from-literal=username=robot\$proxy --from-literal=password='<token>'
+```
+
+```yaml
+config:
+  upstreams:
+    - name: harbor
+      base_url: https://harbor.example.com
+      existingSecret: harbor-pull-creds          # keys: username, password
+    - name: ecr
+      base_url: https://123456789012.dkr.ecr.eu-west-1.amazonaws.com
+      username: AWS                              # inline username, Secret password
+      existingSecret: {name: ecr-pull-token, passwordKey: token}
+  helmRepos:
+    - name: internal
+      base_url: https://charts.example.com
+      existingSecret: {name: chart-creds, usernameKey: user, passwordKey: pass}
+```
+
+`existingSecret` cannot be combined with an inline `password` or with
+`sharing: public`. The Secret must exist in the release namespace before the
+pods start. Credentials are read at startup: restart the node pods
+(`kubectl rollout restart statefulset/...`) after rotating a Secret.
+
+Outside Kubernetes the same works in `ociproxy.toml` (or `OCIPROXY_UPSTREAMS` /
+`OCIPROXY_HELM_REPOS`) with `username_file` / `password_file`, e.g. Docker
+Compose secrets under `/run/secrets/`. File paths are honoured only in the
+node's own configuration, never for sources added in the web UI.
 
 Replicas import the public catalog without replacing their private configuration.
 A peer needs explicit `publish: true` permission to publish anonymous public

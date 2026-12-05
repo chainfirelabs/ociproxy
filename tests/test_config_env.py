@@ -94,3 +94,59 @@ def test_managed_sources_switch(tmp_path, monkeypatch):
     monkeypatch.setenv("OCIPROXY_MANAGED_SOURCES", "maybe")
     with pytest.raises(ValueError, match="MANAGED_SOURCES"):
         load_config()
+
+
+# -- per-source credential files (e.g. a mounted Kubernetes Secret) -------------
+
+def test_source_credentials_from_files(tmp_path):
+    from ociproxy.config import load_config
+
+    (tmp_path / "user").write_text("robot\n")
+    (tmp_path / "pass").write_text("s3cret\n")
+    (tmp_path / "token").write_text("tok")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(
+        '[node]\nsecret = "x"\n\n'
+        f'[[upstream]]\nname = "harbor"\nbase_url = "https://harbor.example"\n'
+        f'username_file = "{tmp_path / "user"}"\npassword_file = "{tmp_path / "pass"}"\n\n'
+        f'[[upstream]]\nname = "ecr"\nbase_url = "https://ecr.example"\n'
+        f'username = "AWS"\npassword_file = "{tmp_path / "token"}"\n\n'
+        f'[[helm]]\nname = "internal"\nbase_url = "https://charts.example"\n'
+        f'username_file = "{tmp_path / "user"}"\npassword_file = "{tmp_path / "token"}"\n'
+    )
+    c = load_config(str(cfg))
+    assert [(u.name, u.username, u.password) for u in c.upstreams] == [
+        ("harbor", "robot", "s3cret"), ("ecr", "AWS", "tok")]
+    assert (c.helm_repos[0].username, c.helm_repos[0].password) == ("robot", "tok")
+
+
+@pytest.mark.parametrize("extra, match", [
+    ('password = "p"\npassword_file = "{f}"\n', "not both"),
+    ('password_file = "{d}/missing"\n', "cannot read"),
+    ('password_file = "{d}/empty"\n', "empty"),
+    ('password_file = "{f}"\nsharing = "public"\nvisibility = "public"\n', "anonymous"),
+])
+def test_source_credential_file_errors(tmp_path, extra, match):
+    from ociproxy.config import load_config
+
+    (tmp_path / "p").write_text("x")
+    (tmp_path / "empty").write_text("\n")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[[upstream]]\nname = "r"\nbase_url = "https://r.example"\n'
+                   + extra.format(f=tmp_path / "p", d=tmp_path))
+    with pytest.raises(ValueError, match=match):
+        load_config(str(cfg))
+
+
+def test_credential_files_refused_outside_node_config(tmp_path):
+    """UI-managed and replicated entries must not read files on the node."""
+    from ociproxy.config import parse_helm_repo, parse_upstream
+    from ociproxy.sources import SourceError, spec_from_request
+
+    (tmp_path / "p").write_text("x")
+    for parse in (parse_upstream, parse_helm_repo):
+        with pytest.raises(ValueError, match="only allowed"):
+            parse({"name": "r", "base_url": "https://r.example", "password_file": str(tmp_path / "p")})
+    spec = spec_from_request("oci", "r", {"base_url": "https://r.example",
+                                          "password_file": str(tmp_path / "p")})
+    assert "password_file" not in spec

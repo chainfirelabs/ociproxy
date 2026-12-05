@@ -24,7 +24,7 @@ x-runtime: &runtime
 services:
   registry:
     <<: *runtime
-    image: ${OCIPROXY_IMAGE:-ghcr.io/chainfirelabs/ociproxy:1.0.3}
+    image: ${OCIPROXY_IMAGE:-ghcr.io/chainfirelabs/ociproxy:1.1.0}
     mem_limit: ${REGISTRY_MEMORY_LIMIT:-1g}
     environment:
       OCIPROXY_ROLE: replica
@@ -76,7 +76,7 @@ services:
 
   ui:
     <<: *runtime
-    image: ${OCIPROXY_UI_IMAGE:-ghcr.io/chainfirelabs/ociproxy/ui:1.0.3}
+    image: ${OCIPROXY_UI_IMAGE:-ghcr.io/chainfirelabs/ociproxy/ui:1.1.0}
     mem_limit: ${UI_MEMORY_LIMIT:-256m}
     depends_on:
       registry:
@@ -112,7 +112,7 @@ services:
   # serves the registry and web UI on one DNS name: /v2/, /helm/ and
   # /replication/ go to the registry, everything else to the UI.
   traefik:
-    image: ${TRAEFIK_IMAGE:-traefik:v3.7.17}
+    image: ${TRAEFIK_IMAGE:-traefik:v3.8.0}
     restart: unless-stopped
     # Not read_only: Compose writes the inline configs into the container.
     cap_drop: [ALL]

@@ -34,7 +34,7 @@ x-node: &node
   build:
     context: ..
     dockerfile: docker/Dockerfile
-  image: ociproxy:latest
+  image: ociproxy:1.1.0
   restart: unless-stopped
   read_only: true
   tmpfs:
@@ -118,7 +118,7 @@ services:
     build:
       context: ../webapp
       dockerfile: ../docker/Dockerfile.ui
-    image: ociproxy-ui:latest
+    image: ociproxy-ui:1.1.0
     restart: unless-stopped
     read_only: true
     tmpfs:

@@ -59,7 +59,7 @@ stages:
       for t in $TAGS; do TAG_ARGS="$TAG_ARGS --tag $IMAGE:$t"; done
 
       # Reuse layers from the last published build (a missing image is fine).
-      # Base images are digest-pinned in the Dockerfiles, so builds stay reproducible.
+      # Base images are tag-pinned in the Dockerfiles; --pull fetches their latest patches.
       docker build \
         --pull \
         --cache-from "$IMAGE:latest" \
@@ -92,7 +92,7 @@ build:ui:
 
 lint:chart:
   stage: test
-  image: alpine/helm:3.16.4
+  image: alpine/helm:4.3.2
   script:
     - helm lint charts/ociproxy
     - helm template ci charts/ociproxy > /dev/null

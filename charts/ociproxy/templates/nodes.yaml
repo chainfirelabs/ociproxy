@@ -111,6 +111,7 @@ spec:
         - name: tmp
           emptyDir: {}
         {{- include "ociproxy.trustedCAVolume" $ | nindent 8 }}
+        {{- include "ociproxy.sourceCredentialVolumes" $ | nindent 8 }}
         {{- if not $c.persistence.enabled }}
         - name: data
           emptyDir: {}

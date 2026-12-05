@@ -196,14 +196,47 @@ def validate_source_scope(source) -> None:
         raise ValueError("base_url must not contain credentials")
 
 
-def parse_upstream(entry: dict) -> UpstreamConfig:
+def _read_secret_file(path, where: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = f.read()
+    except OSError as e:
+        raise ValueError(f"{where}: cannot read {path}: {e.strerror or e}") from None
+    # Secrets created with `kubectl --from-file` or `echo` often end in a newline.
+    value = value.rstrip("\r\n")
+    if not value:
+        raise ValueError(f"{where}: {path} is empty")
+    return value
+
+
+def _credentials(entry: dict, where: str, allow_files: bool) -> tuple[str | None, str | None]:
+    """username/password of a source entry, either inline or read from files
+    (``username_file`` / ``password_file``, e.g. a mounted Kubernetes Secret).
+    Files are only honoured for this node's own config (TOML / environment):
+    never for entries from the web UI or a replication catalog, which could
+    otherwise read any file on the node and send it upstream."""
+    out = []
+    for key in ("username", "password"):
+        inline, path = entry.get(key), entry.get(f"{key}_file")
+        if path is not None and not allow_files:
+            raise ValueError(f"{where}: {key}_file is only allowed in the node's config file")
+        if path is not None and not isinstance(path, str):
+            raise ValueError(f"{where}: {key}_file must be a path")
+        if inline and path:
+            raise ValueError(f"{where}: set {key} or {key}_file, not both")
+        out.append(_read_secret_file(path, where) if path else (inline or None))
+    return out[0], out[1]
+
+
+def parse_upstream(entry: dict, *, allow_files: bool = False) -> UpstreamConfig:
     """One upstream entry (file, env or web UI), validated on its own."""
+    username, password = _credentials(entry, f"upstream {entry.get('name')}", allow_files)
     u = UpstreamConfig(
         name=entry["name"],
         base_url=entry["base_url"].rstrip("/"),
         prefix=entry.get("prefix") or entry["name"],
-        username=entry.get("username"),
-        password=entry.get("password"),
+        username=username,
+        password=password,
         default=bool(entry.get("default", False)),
         official_namespace=entry.get("official_namespace") or None,
     )
@@ -220,13 +253,14 @@ def parse_upstream(entry: dict) -> UpstreamConfig:
     return u
 
 
-def parse_helm_repo(entry: dict) -> HelmRepoConfig:
+def parse_helm_repo(entry: dict, *, allow_files: bool = False) -> HelmRepoConfig:
     """One classic Helm repo entry (file, env or web UI), validated on its own."""
+    username, password = _credentials(entry, f"helm repo {entry.get('name')}", allow_files)
     r = HelmRepoConfig(
         name=entry["name"],
         base_url=entry["base_url"].rstrip("/"),
-        username=entry.get("username"),
-        password=entry.get("password"),
+        username=username,
+        password=password,
     )
     r.sharing = _sharing(entry)
     r.visibility = _visibility(entry.get("visibility", "private"), f"helm repo {r.name}")
@@ -242,7 +276,7 @@ def _parse_upstreams(entries: list[dict]) -> list[UpstreamConfig]:
     upstreams: list[UpstreamConfig] = []
     seen: set[str] = set()
     for entry in entries:
-        u = parse_upstream(entry)
+        u = parse_upstream(entry, allow_files=True)
         for other in seen:
             if other == u.prefix or other == u.name:
                 raise ValueError(f"upstream {u.name}: duplicate name/prefix")
@@ -255,7 +289,7 @@ def _parse_upstreams(entries: list[dict]) -> list[UpstreamConfig]:
 def _parse_helm_repos(entries: list[dict]) -> list[HelmRepoConfig]:
     repos: list[HelmRepoConfig] = []
     for entry in entries:
-        r = parse_helm_repo(entry)
+        r = parse_helm_repo(entry, allow_files=True)
         if any(other.name == r.name for other in repos):
             raise ValueError(f"helm repo {r.name}: duplicate name")
         repos.append(r)

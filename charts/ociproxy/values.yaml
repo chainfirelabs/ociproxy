@@ -83,13 +83,37 @@ config:
       prefix: quay
       sharing: public
       visibility: public
-  # Optional per-upstream keys: default (bool), visibility, username, password.
+  # Optional per-upstream keys: default (bool), visibility, username, password,
+  # existingSecret.
+  #
+  # existingSecret gives ONE source its own credentials from a Secret you
+  # manage (one Secret per registry / Helm repo). It is mounted read-only into
+  # the node pods and only that source reads it; its values never enter the
+  # chart's config Secret. Either a name, using keys "username" and "password"
+  # (the kubernetes.io/basic-auth layout):
+  # - name: harbor
+  #   base_url: https://harbor.example.com
+  #   existingSecret: harbor-pull-creds
+  # or a map naming the keys. With an inline username only the password is
+  # read from the Secret:
+  # - name: ecr
+  #   base_url: https://123456789012.dkr.ecr.eu-west-1.amazonaws.com
+  #   username: AWS
+  #   existingSecret:
+  #     name: ecr-pull-token
+  #     passwordKey: token     # default "password"
+  #     # usernameKey: user    # default "username"
+  # Credentials are for local sources only (not sharing: public). Pods read the
+  # Secret at start: restart them after rotating it.
 
   # Classic HTTP Helm repositories (index.yaml + .tgz), served at /helm/<name>/.
   helmRepos: []
   # - name: jetstack
   #   base_url: https://charts.jetstack.io
-  #   # visibility, username, password are optional
+  #   # visibility, username, password, existingSecret are optional
+  # - name: internal
+  #   base_url: https://charts.example.com
+  #   existingSecret: internal-charts-creds
 
   # Let admins add more registries / Helm repos in the web UI. The entries
   # above stay read-only there (shown greyed out) and win on name clashes.

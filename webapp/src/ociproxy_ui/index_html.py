@@ -1,150 +1,275 @@
 """Single-page dashboard. Vanilla JS + fetch, no build step (distroless-friendly)."""
 
+from . import __version__
+
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OCIProxy</title>
+<link rel="icon" type="image/png" sizes="512x512" href="/logo.png">
+<link rel="apple-touch-icon" href="/logo.png">
 <style>
+  /* Theme shared with ChainFire Labs' TestBench: charcoal surfaces, one
+     orange gradient accent (#c74d23 -> #f6931d). */
   :root {
-    --bg: #0b0b0d; --card: #141417; --card2: #1e1e25; --line: #2a2a33;
-    --text: #ede6df; --dim: #9c8e83; --accent: #c84e23; --green: #46a758;
-    --red: #e5484d; --amber: #f6931d;
+    color-scheme: dark;
+    --bg: #0b0b0d; --surface: #141417; --surface-2: #1b1b1f; --surface-3: #232328;
+    --border: #2a2a30; --border-soft: #212127; --border-hover: #3a3a42;
+    --text: #f2f2f3; --text-muted: #9a9aa5; --placeholder: #6d6d78;
+    --accent: #f6931d; --accent-soft: #ffb457; --accent-2: #c74d23;
+    --accent-grad: linear-gradient(135deg, #c74d23 0%, #f6931d 100%);
+    --accent-a08: #f6931d14; --accent-a16: #f6931d29; --accent-a24: #f6931d3d;
+    --row-hover: #f6931d16;
+    --danger: #ef4444; --success: #22c55e; --warn: #eab308;
+    --r-sm: 6px; --r-md: 9px; --r-lg: 14px; --r-pill: 999px;
+    --shadow-md: 0 8px 24px -6px #0009; --shadow-lg: 0 24px 60px -12px #000000bf;
+    --ring: 0 0 0 3px var(--accent-a24);
+    --ease: cubic-bezier(.2, 0, .15, 1); --dur: .14s;
+    --control-h: 32px;
+    /* Older names, still used by markup and scripts. */
+    --card: var(--surface); --card2: var(--surface-2); --line: var(--border-soft);
+    --dim: var(--text-muted); --green: var(--success); --red: var(--danger); --amber: var(--accent);
   }
   * { box-sizing: border-box; }
+  * { scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
+  ::selection { background: var(--accent-a24); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
-    font: 14px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   }
+  h1, h2, h3 { letter-spacing: -.015em; }
   code, .mono { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+  a { color: var(--accent-soft); }
+
+  /* -- top bar: full-width glass bar, content kept in main's column ----- */
+  /* Top bar: brand, navigation, signed-in user. Page actions (refresh,
+     sync) live in each page's header row, keeping this bar to one line. */
   header {
-    max-width: 1180px; margin: 0 auto;  /* same column as main */
-    display: flex; align-items: flex-start; gap: 10px;
-    padding: 14px 22px; border-bottom: 1px solid var(--line);
-    position: sticky; top: 0; background: var(--bg); z-index: 5;
+    display: flex; align-items: center; gap: 10px 20px; min-height: 60px; flex-wrap: wrap;
+    padding: 10px max(22px, calc((100% - 1180px) / 2 + 22px));
+    position: sticky; top: 0; z-index: 30;
+    background: #0d0d0fd1; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border-soft);
   }
-  .header-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: 1; min-width: 0; }
-  #logout { flex-shrink: 0; margin-top: 3px; }
-  header h1 { font-size: 17px; margin: 0; letter-spacing: .3px; }
-  .logo { height: 34px; width: 34px; border-radius: 7px; display: block; }
+  header::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; opacity: .7;
+    background: linear-gradient(90deg, transparent, var(--accent-2) 18%, var(--accent) 50%, var(--accent-2) 82%, transparent);
+  }
+  .header-brand, .header-user { display: flex; align-items: center; gap: 11px; flex-shrink: 0; }
+  .header-user { margin-left: auto; gap: 12px; }
+  @media (max-width: 760px) {
+    /* Narrow: brand and Sign out share the first row, the nav goes below. */
+    .header-brand { order: 1; flex: 1 1 auto; }
+    .header-user { order: 2; }
+    nav { order: 3; }
+  }
+  @media (max-width: 420px) { .who { display: none; } }
+  .page-header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px;
+    margin-bottom: 18px;
+  }
+  .page-header h2 { margin: 0; font-size: 19px; font-weight: 620; }
+  .page-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: auto; }
+  #updated { font-variant-numeric: tabular-nums; }
+  header h1 {
+    font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -.01em; white-space: nowrap;
+    background: var(--accent-grad); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .logo { height: 34px; width: 34px; border-radius: 9px; display: block;
+          box-shadow: 0 0 0 1px var(--border), 0 2px 10px #f6931d24; }
   .badge {
-    padding: 2px 9px; border-radius: 10px; font-size: 12px;
-    background: var(--card2); border: 1px solid var(--line); color: var(--dim);
+    display: inline-flex; align-items: center; padding: 3px 9px; border-radius: var(--r-pill);
+    font-size: 11px; font-weight: 600; white-space: nowrap;
+    background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted);
   }
-  .badge.primary { color: var(--amber); border-color: var(--amber); }
-  .badge.replica { color: var(--accent); border-color: var(--accent); }
-  .spacer { flex: 1; }
+  .badge.primary { color: var(--accent-soft); background: var(--accent-a16); box-shadow: inset 0 0 0 1px var(--accent-a24); }
+  .badge.replica { color: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent-2); }
+  nav {
+    display: flex; gap: 2px; flex-wrap: wrap; padding: 3px;
+    background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--r-pill);
+  }
+  nav button, nav button:hover:not(:disabled) {
+    height: auto; padding: 6px 14px; border-radius: var(--r-pill); border-color: transparent;
+    background: transparent; color: var(--text-muted); font-weight: 500; line-height: 1.2;
+  }
+  nav button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+  nav button.active, nav button.active:hover:not(:disabled) {
+    background: var(--accent-a16); color: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-a24);
+  }
+  .who { color: var(--text-muted); font-size: 13px; max-width: 200px; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; }
+  .who b { color: var(--text); font-weight: 600; }
+  label.auto { color: var(--text-muted); font-size: 13px; user-select: none; display: inline-flex; align-items: center; gap: 6px; }
+  #updated { color: var(--text-muted); font-size: 12px; }
+
+  /* -- controls --------------------------------------------------------- */
   button {
-    background: var(--card2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 13px;
+    height: var(--control-h); display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 0 13px; border: 1px solid var(--border); border-radius: var(--r-md);
+    background: var(--surface-2); color: var(--text); cursor: pointer; white-space: nowrap;
+    font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1;
+    transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease), transform var(--dur) var(--ease);
   }
-  button:hover { border-color: var(--accent); }
-  button.danger:hover { border-color: var(--red); color: var(--red); }
-  button:disabled { opacity: .5; cursor: default; }
+  button:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-hover); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .primary-btn, .primary-btn:hover:not(:disabled) {
+    background: var(--accent-grad); border-color: transparent; color: #fff; font-weight: 600;
+    box-shadow: 0 1px 10px -2px #f6931d80;
+  }
+  .primary-btn:hover:not(:disabled) { filter: brightness(1.1); }
+  button.danger { color: #fca5a5; background: #ef44441f; border-color: #ef444466; }
+  button.danger:hover:not(:disabled) { color: #fecaca; background: #ef444433; border-color: var(--danger); }
+  input, select, textarea {
+    height: var(--control-h); padding: 0 10px; font: inherit; font-size: 13px;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--r-md);
+    transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  }
+  input[type=checkbox], input[type=radio] { height: auto; accent-color: var(--accent); cursor: pointer; }
+  input::placeholder { color: var(--placeholder); }
+  input:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--border-hover); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+  input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
+  label { color: var(--text-muted); font-size: 13px; }
+
+  /* -- notices ---------------------------------------------------------- */
   #sync-now { min-width: 100px; flex-shrink: 0; }
   #sync-toast {
     position: fixed; right: 20px; bottom: 56px; z-index: 20;
-    max-width: min(420px, calc(100vw - 40px)); padding: 14px 16px;
-    background: var(--card); border: 1px solid var(--green); border-radius: 10px;
-    box-shadow: 0 8px 30px #0008; display: flex; align-items: start; gap: 16px;
-    overflow-wrap: anywhere;
+    max-width: min(420px, calc(100vw - 40px)); padding: 12px 16px;
+    background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid var(--success);
+    border-radius: var(--r-md); box-shadow: var(--shadow-lg);
+    display: flex; align-items: start; gap: 16px; overflow-wrap: anywhere;
   }
   #sync-toast[hidden] { display: none; }
-  #sync-toast.error { border-color: var(--red); }
-  #sync-toast button { flex-shrink: 0; padding: 0 6px; }
-  #company-link {
-    position: fixed; right: 20px; bottom: 14px; z-index: 10;
-    padding: 3px 8px; border-radius: 6px; background: var(--bg);
-    color: var(--dim); font-size: 12px; text-decoration: none;
-  }
-  #company-link:hover, #company-link:focus-visible { color: var(--accent); text-decoration: none; }
-  label.auto { color: var(--dim); font-size: 13px; user-select: none; }
-  #updated { color: var(--dim); font-size: 12px; }
-  main { max-width: 1180px; margin: 0 auto; padding: 20px 22px 60px; }
+  #sync-toast.error { border-left-color: var(--danger); color: #fecaca; }
+  #sync-toast button { flex-shrink: 0; height: 24px; padding: 0 7px; }
   #err {
-    display: none; background: #2d1618; border: 1px solid var(--red);
-    color: #ffb4b0; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px;
-    white-space: pre-wrap;
+    display: none; margin-bottom: 16px; padding: 10px 14px; white-space: pre-wrap; font-size: 13px;
+    color: #fca5a5; background: #ef44441a; border: 1px solid #ef44444d; border-radius: var(--r-md);
   }
+
+  /* -- footer: version bottom left, credit bottom right ----------------- */
+  #company-link, #app-version {
+    position: fixed; bottom: max(16px, calc(env(safe-area-inset-bottom) + 12px)); z-index: 10;
+    padding: 4px 8px; border-radius: var(--r-sm);
+    background: #0b0b0de0; box-shadow: 0 0 10px #0b0b0dd9;
+    color: var(--text-muted); font-size: 12px; font-weight: 600; line-height: 1.4; letter-spacing: .025em;
+    text-decoration: none; opacity: .55;
+    transition: color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+  }
+  #company-link { right: max(20px, calc(env(safe-area-inset-right) + 12px)); }
+  #app-version { left: max(20px, calc(env(safe-area-inset-left) + 12px)); pointer-events: none; }
+  #company-link:hover, #company-link:focus-visible { color: var(--accent-soft); opacity: .9; }
+
+  /* -- page content ----------------------------------------------------- */
+  main { max-width: 1180px; margin: 0 auto; padding: 22px 22px 70px; }
   .chips { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
   .chip {
-    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    padding: 10px 18px; min-width: 130px;
+    background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--r-lg);
+    padding: 12px 18px; min-width: 130px; box-shadow: var(--shadow-md);
   }
-  .chip .v { font-size: 20px; font-weight: 600; }
-  .chip .k { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+  .chip .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .chip .k { color: var(--text-muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
   section {
-    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    margin-bottom: 22px; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--border-soft); border-radius: var(--r-lg);
+    box-shadow: var(--shadow-md); margin-bottom: 22px; overflow: hidden;
   }
   section h2 {
-    font-size: 14px; margin: 0; padding: 12px 16px;
-    border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px;
+    font-size: 15px; font-weight: 620; margin: 0; padding: 13px 16px;
+    border-bottom: 1px solid var(--border-soft); display: flex; align-items: center; gap: 10px;
   }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-  th { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; font-weight: 500; }
+  table { width: 100%; border-collapse: collapse; color: var(--text); }
+  th, td { text-align: left; padding: 9px 16px; border-bottom: 1px solid var(--border-soft); }
+  th { color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+  tbody tr { transition: background var(--dur) var(--ease); }
+  tbody tr:hover { background: var(--row-hover); }
   #images table { table-layout: fixed; }
-  #images td { overflow-wrap: anywhere; }
-  #images td:nth-child(6) { white-space: nowrap; }
-  #images th:nth-child(1), #images td:nth-child(1) { width: 115px; }
+  #images th, #images td { padding: 9px 8px; overflow-wrap: anywhere; }
+  #images th:nth-child(1), #images td:nth-child(1) { width: 175px; }
   #images th:nth-child(2), #images td:nth-child(2) { width: auto; }
   #images th:nth-child(3), #images td:nth-child(3) { width: 13%; }
   #images th:nth-child(4), #images td:nth-child(4) { width: 205px; }
   #images th:nth-child(5), #images td:nth-child(5) { width: 9%; }
   #images th:nth-child(6), #images td:nth-child(6) { width: 175px; }
   tr:last-child td { border-bottom: none; }
-  td.dim, .dim { color: var(--dim); }
-  .yes { color: var(--green); }
-  .no { color: var(--dim); }
-  .hint { color: var(--dim); font-size: 12px; }
-  .pager { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--line); }
-  .pager .info { color: var(--dim); font-size: 13px; }
-  .empty { padding: 18px 16px; color: var(--dim); }
-  nav { display: flex; gap: 4px; flex-wrap: wrap; }
-  nav button { background: transparent; border-color: transparent; color: var(--dim); }
-  nav button.active { color: var(--text); border-color: var(--line); background: var(--card2); }
-  .who { color: var(--dim); font-size: 13px; max-width: 200px; overflow: hidden;
-         text-overflow: ellipsis; white-space: nowrap; }
-  .who b { color: var(--text); font-weight: 500; }
+  section th:first-child, section td:first-child,
+  #images th:first-child, #images td:first-child,
+  #upstreams th:first-child, #upstreams td:first-child { padding-left: 16px; }
+  section th:last-child, section td:last-child,
+  #images th:last-child, #images td:last-child,
+  #upstreams th:last-child, #upstreams td:last-child { padding-right: 16px; }
+  td.dim, .dim { color: var(--text-muted); }
+  .yes { color: var(--success); }
+  .no { color: var(--text-muted); }
+  .hint { color: var(--text-muted); font-size: 12px; font-weight: 400; }
+  .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--border-soft); }
+  .pager .info { color: var(--text-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .empty { padding: 18px 16px; color: var(--text-muted); }
   .view { display: none; }
   .view.active { display: block; }
   form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px 16px;
-                border-top: 1px solid var(--line); }
-  input, select {
-    background: var(--bg); color: var(--text); border: 1px solid var(--line);
-    border-radius: 6px; padding: 5px 9px; font-size: 13px;
-  }
-  input:focus, select:focus { outline: none; border-color: var(--accent); }
+                border-top: 1px solid var(--border-soft); }
   #reset-password-dialog {
-    background: var(--card); color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; width: min(420px, calc(100vw - 32px)); padding: 22px;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-lg);
+    width: min(440px, calc(100vw - 32px)); padding: 22px;
   }
-  #reset-password-dialog::backdrop { background: #0009; }
-  #reset-password-dialog h2 { margin-top: 0; font-size: 17px; }
+  #reset-password-dialog::backdrop { background: #0009; backdrop-filter: blur(3px); }
+  #reset-password-dialog h2 { margin-top: 0; font-size: 16px; font-weight: 620; }
   #reset-password-dialog input { display: block; width: 100%; margin: 6px 0 14px; }
-  #reset-password-error { color: #ffb4b0; }
-  #login { max-width: 360px; margin: 12vh auto 0; }
-  #login section { padding: 22px; }
-  #login h2 { border: 0; padding: 0 0 14px; font-size: 17px; }
-  #login input { display: block; width: 100%; margin-bottom: 10px; padding: 8px 10px; font-size: 14px; }
-  #login button { width: 100%; padding: 8px; font-size: 14px; }
-  .primary-btn { background: var(--accent); border-color: var(--accent); color: #fff; }
-  #login .or { text-align: center; color: var(--dim); margin: 12px 0; font-size: 12px; }
-  #login .err { color: #ffb4b0; font-size: 13px; min-height: 18px; margin-bottom: 6px; }
-  .once { margin: 12px 16px; padding: 12px 14px; border: 1px solid var(--green); border-radius: 8px;
-          background: #122017; }
+  #reset-password-error { color: #fca5a5; }
+  .once { margin: 12px 16px; padding: 12px 14px; border: 1px solid #22c55e66; border-radius: var(--r-md);
+          background: #22c55e14; }
   .once code { display: block; word-break: break-all; margin: 6px 0; font-size: 13px; }
   .body { padding: 12px 16px; }
-  .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--dim); }
-  .pill.private { color: var(--amber); border-color: var(--amber); }
-  .pill.public { color: var(--green); border-color: var(--green); }
-  .pill.disabled { color: var(--red); border-color: var(--red); }
-  .pill.managed { color: var(--accent); border-color: var(--accent); }
-  .pill { white-space: nowrap; }
-  input:disabled, select:disabled { opacity: .6; }
-  #upstreams { overflow-x: auto; }
+  .pill {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill);
+    font-size: 11px; font-weight: 600; white-space: nowrap;
+    background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted);
+  }
+  .pill.private { color: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-a24); background: var(--accent-a08); }
+  .pill.public { color: var(--success); box-shadow: inset 0 0 0 1px #22c55e4d; background: #22c55e14; }
+  .pill.disabled { color: var(--danger); box-shadow: inset 0 0 0 1px #ef44444d; background: #ef444414; }
+  .pill.managed { color: var(--accent-2); box-shadow: inset 0 0 0 1px #c74d2366; }
+  #upstreams table { table-layout: fixed; }
+  #upstreams th, #upstreams td { padding: 9px 8px; overflow-wrap: anywhere; }
+  #upstreams th { white-space: nowrap; }
+  #upstreams th:nth-child(1) { width: 10%; }
+  #upstreams th:nth-child(2) { width: 12%; }
+  #upstreams th:nth-child(3) { width: 16%; }
+  #upstreams th:nth-child(4) { width: 22%; }
+  #upstreams th:nth-child(5) { width: 8%; }
+  #upstreams th:nth-child(6) { width: 7%; }
+  #upstreams th:nth-child(7) { width: 14%; }
+  #upstreams th:nth-child(8) { width: 11%; }
+  /* Only rendered when some row has Edit / Delete buttons. */
+  #upstreams th.src-actions-col { width: 150px; }
+  .src-action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #upstreams .pill { white-space: normal; }
+  #upstreams .src-actions { white-space: normal; }
+  #upstreams .src-actions button { max-width: 100%; height: auto; min-height: 26px; padding: 5px 8px; margin-bottom: 4px; white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+  #sources-section h2 { flex-wrap: wrap; }
+  #sources-section .h-actions { flex-wrap: wrap; }
+  @media (max-width: 1000px) {
+    #upstreams table, #upstreams tbody, #upstreams tr,
+    #images table, #images tbody, #images tr { display: block; }
+    #upstreams thead, #images thead { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+    #upstreams tr, #images tr { padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
+    #upstreams tr:last-child, #images tr:last-child { border-bottom: none; }
+    #upstreams td, #images td { display: grid; grid-template-columns: minmax(0, 90px) minmax(0, 1fr); gap: 12px; border-bottom: none; padding-left: 16px; padding-right: 16px; }
+    #upstreams td::before, #images td::before { content: attr(data-label); color: var(--text-muted); font: 600 11px/1.6 ui-sans-serif, system-ui, sans-serif; text-transform: uppercase; letter-spacing: .06em; }
+    #upstreams td > *, #images td > * { min-width: 0; }
+    #images th:nth-child(n), #images td:nth-child(n) { width: auto; }
+    #upstreams .src-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 118px; text-align: left; }
+    #upstreams .src-actions::before { content: none; }
+    #upstreams .src-actions:empty { display: none; }
+  }
   #cleanup-entries { overflow-x: hidden; overflow-y: auto; max-height: 440px; }
   #cleanup-entries table { table-layout: fixed; }
   #cleanup-entries th, #cleanup-entries td { overflow-wrap: anywhere; }
@@ -156,72 +281,132 @@ INDEX_HTML = """<!DOCTYPE html>
     #cleanup-entries th:nth-child(2) { width: 35%; }
     #cleanup-entries button { padding: 5px 4px; }
   }
-  #upstreams td:first-child { white-space: nowrap; }
-  tr.locked td { color: var(--dim); }
+  tr.locked td { color: var(--text-muted); }
   tr.locked td.mono { opacity: .7; }
   tr.inactive td { opacity: .5; }
   .src-actions { white-space: nowrap; text-align: right; }
   .h-actions { margin-left: auto; display: flex; gap: 6px; }
-  #src-panel { display: none; border-top: 1px solid var(--line); padding: 14px 16px; }
-  #src-panel h3 { margin: 0 0 12px; font-size: 13px; }
+  #src-panel { display: none; border-top: 1px solid var(--border-soft); padding: 14px 16px; background: var(--surface-2); }
+  #src-panel h3 { margin: 0 0 12px; font-size: 13px; font-weight: 620; }
+  #src-panel input, #src-panel select { background: var(--surface); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px 14px; }
-  .grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+  .grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
   .grid label.check { flex-direction: row; align-items: center; gap: 8px; padding-top: 18px; }
   .grid input:not([type=checkbox]), .grid select { width: 100%; }
   .src-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
   #src-test-result { font-size: 13px; }
-  #src-test-result.ok { color: var(--green); }
-  #src-test-result.bad { color: #ffb4b0; }
+  #src-test-result.ok { color: var(--success); }
+  #src-test-result.bad { color: #fca5a5; }
+  pre { font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; font-size: 12.5px;
+        background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 10px 12px; }
+
+  /* -- sign-in page (same layout as TestBench's) ------------------------ */
+  #login.active {
+    display: flex; align-items: center; justify-content: center; min-height: 100dvh; padding: 24px;
+    background:
+      radial-gradient(760px 420px at 50% -8%, #c74d2338, transparent 68%),
+      radial-gradient(620px 360px at 50% 108%, #f6931d1a, transparent 70%),
+      var(--bg);
+  }
+  .login-card {
+    position: relative; width: 100%; max-width: 380px; padding: 36px 32px 32px; text-align: center;
+    background: var(--surface); border: 1px solid var(--border-soft); border-radius: 18px;
+    box-shadow: var(--shadow-lg); animation: login-in .24s var(--ease);
+  }
+  .login-card::before {
+    content: ""; position: absolute; top: -1px; left: 22px; right: 22px; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  }
+  .login-logo { width: 84px; height: 84px; border-radius: 20px; margin-bottom: 16px;
+                box-shadow: 0 0 0 1px var(--border), 0 10px 34px -8px #f6931d59; }
+  .login-card h1 {
+    margin: 0 0 4px; font-size: 21px; font-weight: 650;
+    background: var(--accent-grad); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .login-attribution { margin: 0 0 10px; color: var(--text-muted); font-size: 12px; font-weight: 500; letter-spacing: .04em; }
+  .login-attribution-prefix { opacity: .72; }
+  .login-attribution-brand {
+    font-weight: 650; text-decoration: none;
+    background: var(--accent-grad); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .login-card form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+  .login-card input, .login-card button { width: 100%; height: 38px; font-size: 14px; }
+  .login-card form button { margin-top: 4px; }
+  .login-error {
+    margin: 0; padding: 8px 10px; font-size: 13px; text-align: left;
+    color: #fca5a5; background: #ef44441a; border: 1px solid #ef44444d; border-radius: var(--r-sm);
+  }
+  .login-error:empty { display: none; }
+  .login-divider { display: flex; align-items: center; gap: 10px; margin: 18px 0 12px; color: var(--text-muted); font-size: 12px; }
+  .login-divider::before, .login-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  @keyframes login-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
+
+  @media (pointer: coarse) {
+    :root { --control-h: 44px; }
+    input, select, textarea { font-size: 16px; }
+    .login-card input, .login-card button { height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+  }
 </style>
 </head>
 <body>
 <div id="login" class="view">
-  <section>
-    <h2><img src="/logo.png" class="logo" alt="" style="display:inline;vertical-align:middle;margin-right:8px;height:28px;width:28px"> Sign in to OCIProxy</h2>
-    <div class="err" id="login-err"></div>
+  <div class="login-card">
+    <img src="/logo.png" alt="OCIProxy" class="login-logo">
+    <h1>Welcome to OCIProxy</h1>
+    <p class="login-attribution"><span class="login-attribution-prefix">Made by </span><span class="login-attribution-brand">ChainFire Labs</span></p>
     <form id="login-form">
-      <input id="login-user" autocomplete="username" placeholder="Username" required>
-      <input id="login-pass" type="password" autocomplete="current-password" placeholder="Password" required>
-      <button class="primary-btn" type="submit">Sign in</button>
+      <input id="login-user" autocomplete="username" placeholder="Username" aria-label="Username" required>
+      <input id="login-pass" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required>
+      <p class="login-error" id="login-err" role="alert"></p>
+      <button class="primary-btn" type="submit" id="login-submit">Log in</button>
     </form>
     <div id="sso" style="display:none">
-      <div class="or">or</div>
+      <div class="login-divider">or</div>
       <button id="sso-btn" type="button"></button>
     </div>
-  </section>
+  </div>
 </div>
 
 <div id="app" class="view">
 <header>
-  <div class="header-main">
-  <img src="/logo.png" class="logo" alt="OCIProxy logo">
-  <h1>OCIProxy</h1>
-  <span id="role" class="badge">…</span>
+  <div class="header-brand">
+    <img src="/logo.png" class="logo" alt="OCIProxy logo">
+    <h1>OCIProxy</h1>
+    <span id="role" class="badge">…</span>
+  </div>
   <nav id="nav">
     <button data-view="dash" class="active">Dashboard</button>
     <button data-view="cleanup" id="nav-cleanup" style="display:none">Cleanup</button>
     <button data-view="users" id="nav-users" style="display:none">Users</button>
     <button data-view="account">Account</button>
   </nav>
-  <span class="spacer"></span>
-  <label class="auto"><input type="checkbox" id="auto" checked> auto-refresh</label>
-  <button id="refresh">Refresh</button>
-  <button id="sync-now" style="display:none" title="Sync the shared public catalog and content">Sync now</button>
-  <span id="updated"></span>
-  <span class="who" id="who"></span>
+  <div class="header-user">
+    <span class="who" id="who"></span>
+    <button id="logout">Sign out</button>
   </div>
-  <button id="logout">Sign out</button>
 </header>
 <div id="sync-toast" hidden>
   <span id="sync-status" role="status" aria-live="polite" aria-atomic="true"></span>
   <button id="sync-dismiss" type="button" aria-label="Dismiss sync notification">&times;</button>
 </div>
 <main>
+  <div class="page-header">
+    <h2 id="page-title">Dashboard</h2>
+    <div class="page-tools">
+      <span id="updated"></span>
+      <label class="auto"><input type="checkbox" id="auto" checked> Auto-refresh</label>
+      <button id="refresh">Refresh</button>
+      <button id="sync-now" style="display:none" title="Sync the shared public catalog and content">Sync now</button>
+    </div>
+  </div>
   <div id="err"></div>
 
   <div class="view active" id="view-dash">
     <div class="chips" id="chips"></div>
-    <section>
+    <section id="sources-section">
       <h2>Proxied registries &amp; Helm repos
         <span class="hint" id="src-hint">greyed-out entries come from the configuration file (Helm values / ociproxy.toml)</span>
         <span class="h-actions" id="src-add" style="display:none">
@@ -258,7 +443,16 @@ INDEX_HTML = """<!DOCTYPE html>
     </section>
     <section>
       <h2>Stored images <span class="hint" id="img-hint"></span></h2>
-      <div id="images"></div>
+      <form class="inline" id="image-filters" role="search" aria-label="Filter stored images">
+        <input name="q" aria-label="Search stored images" placeholder="Search images or digests…" type="search">
+        <input name="upstream" aria-label="Filter by upstream" placeholder="Upstream contains…" type="search">
+        <input name="repo" aria-label="Filter by repository" placeholder="Repository contains…" type="search">
+        <input name="reference" aria-label="Filter by reference" placeholder="Reference contains…" type="search">
+        <button type="submit">Apply filters</button>
+        <button type="reset">Clear</button>
+        <span class="hint">Case-insensitive; all filters apply together.</span>
+      </form>
+      <div id="images" aria-live="polite"></div>
       <div class="pager" id="pager"></div>
     </section>
   </div>
@@ -460,8 +654,11 @@ function renderUpstreams(items) {
   document.getElementById('src-add').style.display = admin && managedSources ? '' : 'none';
   const el = document.getElementById('upstreams');
   if (!items.length) { el.innerHTML = '<div class="empty">No upstreams configured.</div>'; return; }
-  el.innerHTML = '<table><tr><th>Type</th><th>Name</th><th>Path</th><th>Base URL</th>' +
-    '<th>Default</th><th>Creds</th><th>Visibility</th><th>Source</th><th></th></tr>' +
+  // Config-file entries have no buttons: skip the column unless a row needs it.
+  const hasActions = admin && items.some(u => u.managed);
+  el.innerHTML = '<table><thead><tr><th scope="col">Type</th><th>Name</th><th>Path</th><th>Base URL</th>' +
+    '<th>Default</th><th>Creds</th><th>Visibility</th><th>Source</th>' +
+    (hasActions ? '<th class="src-actions-col"><span class="src-action-label">Actions</span></th>' : '') + '</tr></thead><tbody>' +
     items.map((u, i) => {
       const cls = u.managed ? (u.active ? '' : 'inactive') : 'locked';
       let source = u.managed ? '<span class="pill managed">UI</span>'
@@ -474,16 +671,17 @@ function renderUpstreams(items) {
       const actions = admin && u.managed
         ? (managedSources ? '<button data-edit="' + i + '">Edit</button> ' : '') +
           '<button class="danger" data-del="' + i + '">Delete</button>' : '';
-      return '<tr class="' + cls + '"><td>' + (u.kind === 'helm' ? 'Helm repo' : 'Registry') + '</td>' +
-        '<td class="mono">' + esc(u.name) + '</td>' +
-        '<td class="mono">' + esc(path) + (u.official_namespace
-          ? '<div class="hint" title="Single-name images get this namespace, e.g. nginx → ' + esc(u.official_namespace) + '/nginx">official ns: ' + esc(u.official_namespace) + '</div>' : '') + '</td>' +
-        '<td class="mono dim">' + esc(u.base_url) + '</td>' +
-        '<td>' + (u.default ? '<span class="yes">yes</span>' : '<span class="no">no</span>') + '</td>' +
-        '<td>' + creds + '</td>' +
-        '<td><span class="pill ' + esc(u.visibility) + '">' + esc(u.visibility || '-') + '</span><div class="hint">' + (u.sharing === 'public' ? 'Shared public catalog' : 'This node only') + '</div></td>' +
-        '<td>' + source + '</td><td class="src-actions">' + actions + '</td></tr>';
-    }).join('') + '</table>';
+      return '<tr class="' + cls + '"><td data-label="Type"><div>' + (u.kind === 'helm' ? 'Helm repo' : 'Registry') + '</div></td>' +
+        '<td data-label="Name" class="mono"><div>' + esc(u.name) + '</div></td>' +
+        '<td data-label="Path" class="mono"><div>' + esc(path) + (u.official_namespace
+          ? '<div class="hint" title="Single-name images get this namespace, e.g. nginx → ' + esc(u.official_namespace) + '/nginx">official ns: ' + esc(u.official_namespace) + '</div>' : '') + '</div></td>' +
+        '<td data-label="Base URL" class="mono dim"><div>' + esc(u.base_url) + '</div></td>' +
+        '<td data-label="Default"><div>' + (u.default ? '<span class="yes">yes</span>' : '<span class="no">no</span>') + '</div></td>' +
+        '<td data-label="Creds"><div>' + creds + '</div></td>' +
+        '<td data-label="Visibility"><div><span class="pill ' + esc(u.visibility) + '">' + esc(u.visibility || '-') + '</span><div class="hint">' + (u.sharing === 'public' ? 'Shared public catalog' : 'This node only') + '</div></div></td>' +
+        '<td data-label="Source"><div>' + source + '</div></td>' +
+        (hasActions ? '<td class="src-actions">' + actions + '</td>' : '') + '</tr>';
+    }).join('') + '</tbody></table>';
 }
 
 function srcKindChanged() {
@@ -607,18 +805,18 @@ function renderImages(data) {
   const el = document.getElementById('images');
   const total = data.total || 0;
   document.getElementById('img-hint').textContent = total + ' manifest(s)';
-  if (!total) { el.innerHTML = '<div class="empty">Nothing stored yet.</div>'; }
+  if (!total) { el.innerHTML = '<div class="empty">' + (imageFilters.size ? 'No images match these filters.' : 'Nothing stored yet.') + '</div>'; }
   else {
-    el.innerHTML = '<table><tr><th>Upstream</th><th>Repository</th><th>Reference</th>' +
-      '<th>Digest</th><th>Size</th><th>Stored</th></tr>' +
+    el.innerHTML = '<table><thead><tr><th>Upstream</th><th>Repository</th><th>Reference</th>' +
+      '<th>Digest</th><th>Size</th><th>Stored</th></tr></thead><tbody>' +
       data.items.map(m =>
-        '<tr><td class="mono">' + esc(m.upstream) + '</td>' +
-        '<td class="mono">' + esc(m.repo) + '</td>' +
-        '<td class="mono">' + esc(m.reference) + '</td>' +
-        '<td class="mono dim" title="' + esc(m.digest) + '">' + esc(m.digest.slice(0, 19)) + '…</td>' +
-        '<td>' + fmtBytes(m.size) + '</td>' +
-        '<td class="dim">' + fmtTime(m.stored_at) + '</td></tr>'
-      ).join('') + '</table>';
+        '<tr><td data-label="Upstream" class="mono"><div>' + esc(m.upstream) + '</div></td>' +
+        '<td data-label="Repository" class="mono"><div>' + esc(m.repo) + '</div></td>' +
+        '<td data-label="Reference" class="mono"><div>' + esc(m.reference) + '</div></td>' +
+        '<td data-label="Digest" class="mono dim" title="' + esc(m.digest) + '"><div>' + esc(m.digest.slice(0, 19)) + '…</div></td>' +
+        '<td data-label="Size"><div>' + fmtBytes(m.size) + '</div></td>' +
+        '<td data-label="Stored" class="dim"><div>' + fmtTime(m.stored_at) + '</div></td></tr>'
+      ).join('') + '</tbody></table>';
   }
   const from = total ? page * PAGE + 1 : 0;
   const to = Math.min((page + 1) * PAGE, total);
@@ -670,9 +868,34 @@ async function loadUpstreams() {
   const d = await api('/api/upstreams');
   renderUpstreams(d.items || []);
 }
+let imageFilters = new URLSearchParams();
+let imageRequest = 0;
 async function loadImages() {
-  renderImages(await api('/api/images?limit=' + PAGE + '&offset=' + (page * PAGE)));
+  const request = ++imageRequest;
+  const params = new URLSearchParams(imageFilters);
+  params.set('limit', PAGE);
+  params.set('offset', page * PAGE);
+  try {
+    const data = await api('/api/images?' + params);
+    if (request === imageRequest) renderImages(data);
+  } catch (e) {
+    if (request === imageRequest) showErr(e.message);
+  }
 }
+document.getElementById('image-filters').addEventListener('submit', e => {
+  e.preventDefault();
+  imageFilters = new URLSearchParams();
+  for (const [key, value] of new FormData(e.target)) {
+    if (value.trim()) imageFilters.set(key, value.trim());
+  }
+  page = 0;
+  loadImages();
+});
+document.getElementById('image-filters').addEventListener('reset', () => {
+  imageFilters = new URLSearchParams();
+  page = 0;
+  loadImages();
+});
 
 async function refreshAll() {
   if (!me) return;
@@ -824,6 +1047,8 @@ function currentView() {
 function selectView(name) {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   document.querySelectorAll('main > .view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  const tab = document.querySelector('#nav button[data-view="' + name + '"]');
+  document.getElementById('page-title').textContent = tab ? tab.textContent : '';
   clearErr();
   refreshAll();
 }
@@ -848,7 +1073,9 @@ document.getElementById('sso-btn').addEventListener('click', () => { location.hr
 document.getElementById('login-form').addEventListener('submit', async e => {
   e.preventDefault();
   const err = document.getElementById('login-err');
+  const submit = document.getElementById('login-submit');
   err.textContent = '';
+  submit.disabled = true; submit.textContent = 'Signing in…';
   try {
     await api('/api/auth/login', {method: 'POST', json: {
       username: document.getElementById('login-user').value,
@@ -856,6 +1083,7 @@ document.getElementById('login-form').addEventListener('submit', async e => {
     document.getElementById('login-pass').value = '';
     await boot();
   } catch (x) { err.textContent = x.message; }
+  finally { submit.disabled = false; submit.textContent = 'Log in'; }
 });
 document.getElementById('logout').addEventListener('click', async () => {
   try { await api('/api/auth/logout', {method: 'POST'}); } finally { showLogin(); }
@@ -1084,7 +1312,8 @@ document.getElementById('auto').addEventListener('change', setAuto);
 
 boot().then(() => { if (!me) showLogin(); });
 </script>
-<a id="company-link" href="https://chainfirelabs.com" target="_blank" rel="noopener noreferrer">@ChainFire Labs</a>
+<span id="app-version">OCIProxy v__OCIPROXY_VERSION__</span>
+<a id="company-link" href="https://chainfirelabs.com" target="_blank" rel="noopener noreferrer">&copy; ChainFire Labs</a>
 </body>
 </html>
-"""
+""".replace("__OCIPROXY_VERSION__", __version__)

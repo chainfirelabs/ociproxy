@@ -146,6 +146,13 @@ PUT/DELETE /internal/sources/<kind>/<name>
 POST /internal/sources/test              probe from this node
 ```
 
+`GET /internal/images` (and the signed-in UI's `/api/images`) accepts `limit`
+(default 200, maximum 1000), `offset`, and optional `q`, `upstream`, `repo`, and
+`reference` query parameters. Filters use case-insensitive literal substring
+matching and apply together before pagination. `q` searches upstream, repository,
+reference, and digest. The response's `total` counts matching manifests. The
+Stored images table provides these filters with Apply filters and Clear controls.
+
 Public machine endpoints accept only authorized peer credentials on a primary:
 
 ```text

@@ -1201,7 +1201,10 @@ class App:
             return registry_error(403, "DENIED", "invalid internal secret")
         limit = _int_param(request, "limit", 200, 0, 1000)
         offset = _int_param(request, "offset", 0, 0)
-        items, total = self.store.list_manifests(limit=limit, offset=offset)
+        items, total = self.store.list_manifests(
+            limit=limit, offset=offset,
+            **{key: request.query_params.get(key, "") for key in ("q", "upstream", "repo", "reference")},
+        )
         return JSONResponse({"items": items, "total": total, "returned": len(items)})
 
     async def internal_upstreams(self, request: Request) -> Response:

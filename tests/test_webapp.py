@@ -38,8 +38,16 @@ async def test_ui_serves_dashboard(primary):
         assert r.headers["content-type"].startswith("text/html")
         assert "ociproxy" in r.text.lower()
         assert "Stored images" in r.text and "Sign in" in r.text
+        from ociproxy_ui import __version__
+        assert f'<span id="app-version">OCIProxy v{__version__}</span>' in r.text
+        assert ">&copy; ChainFire Labs</a>" in r.text and "@ChainFire" not in r.text
         assert r.headers["x-frame-options"] == "DENY"
         assert r.headers["referrer-policy"] == "no-referrer"
+        assert '<link rel="icon" type="image/png" sizes="512x512" href="/logo.png">' in r.text
+        for icon in ("/logo.png", "/favicon.ico"):
+            ri = await c.get(icon)
+            assert ri.status_code == 200 and ri.headers["content-type"] == "image/png", icon
+            assert ri.content.startswith(b"\x89PNG"), icon
 
 
 async def test_ui_api_requires_sign_in(primary):
@@ -445,3 +453,31 @@ def test_ui_reads_ca_path_from_env(monkeypatch, internal_ca, tmp_path):
     monkeypatch.setenv("OCIPROXY_CA_PATH", str(tmp_path / "missing"))
     with pytest.raises(ValueError, match="does not exist"):
         mk(proxy_url="http://primary:5000", secret=SECRET)
+
+
+async def test_ui_image_filters_and_pagination(primary):
+    store = primary.app_obj.store
+    digest = 'sha256:' + 'a' * 64
+    for upstream, repo, ref in (
+        ('alpha', 'team/app', 'v1'),
+        ('alpha', 'team/app', 'v2'),
+        ('beta', 'team/app', 'v1'),
+        ('alpha', 'other', 'v1'),
+        ('alpha', 'literal_%', 'latest'),
+    ):
+        store.put_manifest(upstream, repo, ref, digest, 'm', b'{}')
+    async with ui_client(primary.url) as c:
+        await login(c)
+        params = {'upstream': 'ALP', 'repo': 'TEAM/', 'q': 'app', 'limit': 1}
+        first = (await c.get('/api/images', params=params)).json()
+        second = (await c.get('/api/images', params={**params, 'offset': 1})).json()
+        assert first['total'] == second['total'] == 2
+        assert first['returned'] == second['returned'] == 1
+        assert first['items'][0]['reference'] != second['items'][0]['reference']
+        filtered = (await c.get('/api/images', params={**params, 'reference': 'V2'})).json()
+        assert filtered['total'] == 1
+        assert filtered['items'][0]['reference'] == 'v2'
+        for query, count in ((digest.upper(), 5), ('_%', 1), ("' OR 1=1 --", 0), ('absent', 0)):
+            data = (await c.get('/api/images', params={'q': query})).json()
+            assert data['total'] == data['returned'] == count
+        assert (await c.get('/api/images')).json()['total'] == 5

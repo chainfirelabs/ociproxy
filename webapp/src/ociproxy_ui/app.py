@@ -316,6 +316,8 @@ def create_app(proxy_url: str | None = None, secret: str | None = None, *,
     routes = [
         Route("/", ui.index),
         Route("/logo.png", ui.logo, methods=["GET"]),
+        # Browsers ask for /favicon.ico on their own; PNG content is accepted there.
+        Route("/favicon.ico", ui.logo, methods=["GET"]),
         Route("/api/auth/config", ui.auth_config, methods=["GET"]),
         Route("/api/auth/login", ui.login, methods=["POST"]),
         Route("/api/auth/logout", ui.logout, methods=["POST"]),

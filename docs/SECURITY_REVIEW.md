@@ -62,8 +62,9 @@ original checkout retains its history and remote configuration.
   not distributed brute-force protection. Manifest bodies are buffered.
 - OIDC account names and group claims are trusted provider policy. Ensure the
   username claim is stable and cannot be chosen to impersonate another user.
-- Container base-image digests remain pinned. Container OS packages were not
-  vulnerability-scanned or rebuilt as part of this source review.
+- Container base images are pinned by tag and refreshed on each rebuild
+  (`docker build --pull`). Container OS packages were not vulnerability-scanned
+  or rebuilt as part of this source review.
 
 Bandit's medium SQL warnings use constant column lists and parameterized
 values; inspection did not identify SQL injection there. Binding the UI to

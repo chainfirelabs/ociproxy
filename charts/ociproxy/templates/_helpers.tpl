@@ -171,6 +171,7 @@ livenessProbe:
   readOnly: true
 - name: tmp
   mountPath: /tmp
+{{- include "ociproxy.sourceCredentialMounts" . }}
 {{- if or .Values.trustedCA.configMapName .Values.trustedCA.secretName }}
 - name: trusted-ca
   mountPath: /etc/ociproxy/trust
@@ -199,5 +200,63 @@ livenessProbe:
 checksum/config: {{ include (print .Template.BasePath "/config-secret.yaml") . | sha256sum }}
 {{- if not .Values.auth.existingSecret }}
 checksum/auth: {{ .Values.auth | toJson | sha256sum }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Per-source credentials from an existing Secret. Every entry of
+config.upstreams / config.helmRepos may set existingSecret, either a Secret
+name or {name, usernameKey, passwordKey} (keys default to username /
+password, as in a kubernetes.io/basic-auth Secret). The Secret is mounted
+read-only for that source alone and the config points at the files.
+Calls back with: (dict "kind" upstream|helm "index" i "entry" e "ref" r "dir" d)
+*/}}
+{{- define "ociproxy.sourceCredentialRefs" -}}
+{{- $out := list -}}
+{{- range $kind, $entries := dict "upstream" (.Values.config.upstreams | default list) "helm" (.Values.config.helmRepos | default list) -}}
+{{- range $i, $e := $entries -}}
+{{- with $e.existingSecret -}}
+{{- $ref := . -}}
+{{- if kindIs "string" . -}}{{- $ref = dict "name" . -}}{{- end -}}
+{{- if not (kindIs "map" $ref) -}}
+{{- fail (printf "%s %v: existingSecret must be a Secret name or {name, usernameKey, passwordKey}" $kind $e.name) -}}
+{{- end -}}
+{{- if not $ref.name -}}
+{{- fail (printf "%s %v: existingSecret.name is required" $kind $e.name) -}}
+{{- end -}}
+{{- if $e.password -}}
+{{- fail (printf "%s %v: set password or existingSecret, not both" $kind $e.name) -}}
+{{- end -}}
+{{- if eq ($e.sharing | default "local") "public" -}}
+{{- fail (printf "%s %v: shared (sharing: public) sources must be anonymous; drop existingSecret or use sharing: local" $kind $e.name) -}}
+{{- end -}}
+{{- $out = append $out (dict "kind" $kind "index" $i "name" $e.name "ref" $ref "inlineUser" (not (empty $e.username)) "dir" (printf "/etc/ociproxy/sources/%s-%d" $kind $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- define "ociproxy.sourceCredentialMounts" -}}
+{{- range include "ociproxy.sourceCredentialRefs" . | fromJsonArray }}
+- name: {{ .kind }}-creds-{{ .index }}
+  mountPath: {{ .dir }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "ociproxy.sourceCredentialVolumes" -}}
+{{- range include "ociproxy.sourceCredentialRefs" . | fromJsonArray }}
+- name: {{ .kind }}-creds-{{ .index }}
+  secret:
+    secretName: {{ .ref.name }}
+    defaultMode: 0440
+    items:
+      {{- if not .inlineUser }}
+      - key: {{ .ref.usernameKey | default "username" }}
+        path: username
+      {{- end }}
+      - key: {{ .ref.passwordKey | default "password" }}
+        path: password
 {{- end }}
 {{- end -}}

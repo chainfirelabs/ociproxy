@@ -46,7 +46,10 @@ available to recipients. The MIT license does not restrict these rights.
 
 ## Container base image
 
-Both images inherit the pinned Google Distroless Python 3 / Debian 13 image.
+Both images inherit Google Distroless Python 3 / Debian 13
+(`gcr.io/distroless/python3-debian13:nonroot`). The base is pinned by tag, so
+each rebuild picks up Debian security updates and the exact package versions
+can differ between releases.
 Python, Debian libraries and Distroless have separate license terms, including
 GPL/LGPL-covered components. Preserve `/usr/share/doc/*/copyright`,
 `/usr/share/common-licenses/`, Python's license and installed dependency

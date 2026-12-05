@@ -1092,19 +1092,36 @@ class Store:
         with self._lock:
             return [r[0] for r in self.db.execute(q, args).fetchall()]
 
-    def list_manifests(self, limit: int = 200, offset: int = 0) -> tuple[list[dict], int]:
+    def list_manifests(
+        self, limit: int = 200, offset: int = 0, *,
+        q: str = "", upstream: str = "", repo: str = "", reference: str = "",
+    ) -> tuple[list[dict], int]:
         """Stored manifests (tags and digest-pinned children), newest first.
 
         Returns (items, total). `size` is the manifest JSON length; use
         blob_stats() for the heavy bytes.
         """
+        # instr treats %, _ and quotes literally; bind every user-supplied value.
+        clauses = []
+        args = []
+        for column, value in (("upstream", upstream), ("repo", repo), ("reference", reference)):
+            if value.strip():
+                clauses.append(f"instr(lower({column}), lower(?)) > 0")
+                args.append(value.strip())
+        if q.strip():
+            columns = ("upstream", "repo", "reference", "digest")
+            clauses.append("(" + " OR ".join(
+                f"instr(lower({column}), lower(?)) > 0" for column in columns
+            ) + ")")
+            args.extend([q.strip()] * len(columns))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._lock:
-            total = self.db.execute("SELECT COUNT(*) FROM manifests").fetchone()[0]
+            total = self.db.execute("SELECT COUNT(*) FROM manifests" + where, args).fetchone()[0]
             rows = self.db.execute(
                 "SELECT upstream, repo, reference, digest, media_type, "
-                "LENGTH(bytes), stored_at FROM manifests "
-                "ORDER BY stored_at DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                "LENGTH(bytes), stored_at FROM manifests" + where +
+                " ORDER BY stored_at DESC, upstream, repo, reference LIMIT ? OFFSET ?",
+                [*args, limit, offset],
             ).fetchall()
         return [
             {

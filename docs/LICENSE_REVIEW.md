@@ -39,9 +39,13 @@ is not a license for everything inside its container images.
   libffi version and complete platform-specific notices need upstream artifact
   verification before a binary release. The supplemental libffi text is from
   upstream main and does not establish that version.
-- Extracted legal notices and package versions from the exact pinned amd64
-  Distroless base. Both Dockerfiles retain all inherited base files and installed
-  dependency metadata, and add notices at `/usr/share/licenses/ociproxy/`.
+- Extracted legal notices and package versions from the amd64 Distroless base
+  pinned at review time (its digest is recorded in
+  `third_party/base-image-packages.json`). Both Dockerfiles retain all inherited
+  base files and installed dependency metadata, and add notices at
+  `/usr/share/licenses/ociproxy/`. The Dockerfiles now pin the base by tag, so
+  rebuilds pick up Debian security updates; re-inventory the base packages of
+  each released image rather than relying on that recorded list.
 
 ## Python runtime license summary
 
