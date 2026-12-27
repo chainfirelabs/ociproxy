@@ -49,9 +49,9 @@ SECURITY_HEADERS = {
 }
 
 
-@lru_cache(maxsize=1)
-def _logo_bytes() -> bytes:
-    return (resources.files(__package__) / "logo.png").read_bytes()
+@lru_cache(maxsize=3)
+def _icon_bytes(filename: str) -> bytes:
+    return (resources.files(__package__) / filename).read_bytes()
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -160,7 +160,13 @@ class UI:
         return HTMLResponse(INDEX_HTML, headers=SECURITY_HEADERS)
 
     async def logo(self, request: Request) -> Response:
-        return Response(content=_logo_bytes(), media_type="image/png",
+        return Response(content=_icon_bytes("logo.png"), media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+    async def favicon(self, request: Request) -> Response:
+        filename = request.url.path.rsplit("/", 1)[-1]
+        media_type = "image/x-icon" if filename.endswith(".ico") else "image/png"
+        return Response(content=_icon_bytes(filename), media_type=media_type,
                         headers={"Cache-Control": "public, max-age=86400"})
 
     def _auth_error_page(self, message: str, status: int = 400) -> HTMLResponse:
@@ -316,8 +322,8 @@ def create_app(proxy_url: str | None = None, secret: str | None = None, *,
     routes = [
         Route("/", ui.index),
         Route("/logo.png", ui.logo, methods=["GET"]),
-        # Browsers ask for /favicon.ico on their own; PNG content is accepted there.
-        Route("/favicon.ico", ui.logo, methods=["GET"]),
+        Route("/favicon.ico", ui.favicon, methods=["GET"]),
+        Route("/favicon.png", ui.favicon, methods=["GET"]),
         Route("/api/auth/config", ui.auth_config, methods=["GET"]),
         Route("/api/auth/login", ui.login, methods=["POST"]),
         Route("/api/auth/logout", ui.logout, methods=["POST"]),

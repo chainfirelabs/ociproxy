@@ -8,9 +8,9 @@ Enable Actions on the GitHub destination and mirror `.github/workflows/`.
 Git tag pushes publish both images to GHCR with the exact tag name, and the
 Helm chart as an OCI artifact under its chart version:
 
-- `ghcr.io/chainfirelabs/ociproxy:1.1.0`
-- `ghcr.io/chainfirelabs/ociproxy/ui:1.1.0`
-- `oci://ghcr.io/chainfirelabs/ociproxy/charts/ociproxy` (chart `0.8.0`)
+- `ghcr.io/chainfirelabs/ociproxy:1.2.2`
+- `ghcr.io/chainfirelabs/ociproxy/ui:1.2.2`
+- `oci://ghcr.io/chainfirelabs/ociproxy/charts/ociproxy` (chart `0.9.2`)
 
 Future tags such as `1.1.1` publish the corresponding image tags automatically.
 The chart is published only when the tag equals the chart's `appVersion`, so a

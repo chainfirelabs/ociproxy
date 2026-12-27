@@ -84,7 +84,17 @@ config:
       sharing: public
       visibility: public
   # Optional per-upstream keys: default (bool), visibility, username, password,
-  # existingSecret.
+  # existingSecret, sharing ("local" | "public" | "peers") and peers.
+  #
+  # Primary only: sharing "peers" shares a source with the listed replication
+  # peer IDs only (see replication.peers). Credentials may be set and stay on
+  # the primary; the listed replicas fetch through it. Helm repos accept the
+  # same two keys.
+  # - name: team
+  #   base_url: https://registry.internal.example
+  #   sharing: peers
+  #   peers: [site-a]
+  #   existingSecret: team-pull-creds
   #
   # existingSecret gives ONE source its own credentials from a Secret you
   # manage (one Secret per registry / Helm repo). It is mounted read-only into

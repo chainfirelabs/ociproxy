@@ -18,7 +18,8 @@ from typing import Any
 
 import httpx
 
-from .isolation import PROTOCOL
+from .isolation import ANY_PEER, PROTOCOL, peer_scoped
+from .redact import describe_exception, redact
 from .store import SOURCE_KIND, ChangeEvent, ManifestRecord, Store
 
 log = logging.getLogger("ociproxy.replication")
@@ -154,10 +155,10 @@ class PrimaryClient:
 def describe_error(e: Exception) -> str:
     """Readable one-liner for a log: httpx timeouts have an empty message,
     so name the error type and the URL it was trying."""
-    text = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+    text = describe_exception(e)
     if isinstance(e, httpx.RequestError):
         try:
-            text += f" ({e.request.method} {e.request.url.copy_with(query=None)})"
+            text += f" ({e.request.method} {redact(str(e.request.url.copy_with(query=None)))})"
         except RuntimeError:  # no request attached
             pass
     return text
@@ -187,7 +188,7 @@ class ReplicaTail:
         client: PrimaryClient,
         node_id: str,
         advertised_url: str,
-        fetch_blob: Callable[[str], Awaitable[Path]],
+        fetch_blob: Callable[..., Awaitable[Path]],
         local_sources=None,
         cleanup=None,
     ):
@@ -331,9 +332,22 @@ class ReplicaTail:
             result = await asyncio.to_thread(self.cleanup.apply_public, payload)
             await self.client.cleanup_ack(payload["job_id"], result)
         elif ev.kind == "blob":
-            if not self.store.has_blob(ev.digest):
+            scoped = peer_scoped(ev.upstream)
+            if scoped and not self.store.shareable_repo(ev.upstream, ev.repo or "", ANY_PEER):
+                return  # peer-scoped source no longer in this replica's catalog
+            if scoped:
+                # Fetched through its granting repository, so this replica
+                # records the same scoped provenance (never a public one).
+                if self.store.has_blob_grant(ev.upstream, ev.repo or "", ev.digest):
+                    return
+                fetch = self.fetch_blob(ev.digest, ev.upstream, ev.repo or "")
+            elif not self.store.has_blob(ev.digest):
+                fetch = self.fetch_blob(ev.digest)
+            else:
+                fetch = None
+            if fetch is not None:
                 try:
-                    await self.fetch_blob(ev.digest)
+                    await fetch
                 except ResolveError as e:
                     if e.status != 404:
                         raise
@@ -341,7 +355,7 @@ class ReplicaTail:
                     # written; nothing to replicate.
                     log.debug("skipping blob %s: gone from primary", ev.digest)
         elif ev.kind == "manifest":
-            if not self.store.shareable_repo(ev.upstream, ev.repo):
+            if not self.store.shareable_repo(ev.upstream, ev.repo, ANY_PEER):
                 return  # local/private namespace or conflicting public catalog
             assert ev.bytes is not None
             # Replace on digest change so moved tags propagate. Blobs are NOT

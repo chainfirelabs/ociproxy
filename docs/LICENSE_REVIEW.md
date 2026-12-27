@@ -107,7 +107,7 @@ start distributing those tools, their vendored code, or build-stage images.
 
 ## Assets and provenance
 
-The project owner confirmed that `logo-banner.png` and
+The project owner confirmed that `docs/images/logo-original.png` and
 `webapp/src/ociproxy_ui/logo.png` depict the ChainFire Labs LLC company
 logo, which they personally designed. These are company assets, rather than
 unidentified third-party artwork. The outstanding logo ownership and

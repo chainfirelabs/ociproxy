@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .config import Config, HelmRepoConfig, UpstreamConfig, parse_helm_repo, parse_upstream
 from .helm import HelmRepoClient
+from .redact import describe_exception, redact
 from .store import HELM_NS, LOCAL, SOURCE_TYPES, Store
 from .upstream import UpstreamClient
 
@@ -37,8 +38,8 @@ _CREDENTIAL_CONTEXT_V1 = bytes.fromhex(
 RESERVED_NAMES = frozenset({LOCAL, HELM_NS.rstrip("/")})
 
 _SPEC_KEYS = {
-    "oci": ("base_url", "prefix", "official_namespace", "default", "visibility", "sharing"),
-    "helm": ("base_url", "visibility", "sharing"),
+    "oci": ("base_url", "prefix", "official_namespace", "default", "visibility", "sharing", "peers"),
+    "helm": ("base_url", "visibility", "sharing", "peers"),
 }
 
 
@@ -108,6 +109,9 @@ def spec_from_request(kind: str, name: str, data: dict) -> dict:
     for key in ("base_url", "prefix", "official_namespace", "visibility", "sharing"):
         if key in spec and not isinstance(spec[key], str):
             raise SourceError(f"{key} must be a string")
+    if "peers" in spec and (not isinstance(spec["peers"], list)
+                            or not all(isinstance(p, str) for p in spec["peers"])):
+        raise SourceError("peers must be a list of replication peer IDs")
     if "default" in spec and not isinstance(spec["default"], bool):
         raise SourceError("default must be true or false")
     if not spec.get("default"):
@@ -129,6 +133,10 @@ def spec_from_request(kind: str, name: str, data: dict) -> dict:
         raise SourceError(str(e)) from None
     spec["sharing"] = parsed.sharing
     spec["visibility"] = parsed.visibility
+    if parsed.sharing == "peers":
+        spec["peers"] = list(parsed.peers)
+    else:
+        spec.pop("peers", None)
     spec["base_url"] = parsed.base_url  # normalized (no trailing slash)
     if kind == "oci":
         for value in {name, parsed.prefix}:
@@ -138,19 +146,49 @@ def spec_from_request(kind: str, name: str, data: dict) -> dict:
 
 
 def config_snapshot(config: Config) -> dict:
-    """What replicas need of the primary's config-file sources: routing and
-    visibility, never credentials."""
-    return {
-        "protocol": "public-v2",
-        "upstreams": [
+    """What replicas need of the primary's sources: routing and visibility,
+    never credentials. Peer-scoped entries carry their ``peers`` allowlist
+    here; catalog_for_peer() removes it (and other peers' entries) before
+    anything is sent to a replica."""
+    upstreams = [
+        {"name": u.name, "base_url": u.base_url, "prefix": u.prefix,
+         "official_namespace": u.official_namespace, "default": u.default,
+         "visibility": "public", "sharing": "public", "id": f"oci:{u.name}"}
+        for u in config.upstreams if u.sharing == "public"
+    ]
+    helm = [{"name": r.name, "base_url": r.base_url, "visibility": "public", "sharing": "public", "id": f"helm:{r.name}"}
+            for r in config.helm_repos if r.sharing == "public"]
+    if getattr(config, "is_primary", False):
+        # A peer-scoped source is never a replica's default upstream: an
+        # unprefixed pull on that replica must not reach it implicitly.
+        upstreams += [
             {"name": u.name, "base_url": u.base_url, "prefix": u.prefix,
-             "official_namespace": u.official_namespace, "default": u.default,
-             "visibility": "public", "sharing": "public", "id": f"oci:{u.name}"}
-            for u in config.upstreams if u.sharing == "public"
-        ],
-        "helm": [{"name": r.name, "base_url": r.base_url, "visibility": "public", "sharing": "public", "id": f"helm:{r.name}"}
-                 for r in config.helm_repos if r.sharing == "public"],
-    }
+             "official_namespace": u.official_namespace, "default": False,
+             "visibility": u.visibility or "private", "sharing": "peers",
+             "peers": list(u.peers), "id": f"oci:{u.name}"}
+            for u in config.upstreams if u.sharing == "peers" and u.peers
+        ]
+        helm += [{"name": r.name, "base_url": r.base_url, "visibility": r.visibility or "private",
+                  "sharing": "peers", "peers": list(r.peers), "id": f"helm:{r.name}"}
+                 for r in config.helm_repos if r.sharing == "peers" and r.peers]
+    return {"protocol": "public-v2", "upstreams": upstreams, "helm": helm}
+
+
+def catalog_for_peer(snapshot: dict, peer) -> dict:
+    """The primary's catalog as one replication peer may see it: public
+    entries plus the peer-scoped entries that list ``peer``, without any
+    ``peers`` allowlist (a peer never learns which other peers exist)."""
+    out = dict(snapshot)
+    for key in ("upstreams", "helm"):
+        entries = []
+        for entry in snapshot.get(key) or []:
+            if entry.get("sharing") == "peers":
+                if not isinstance(peer, str) or peer not in (entry.get("peers") or ()):
+                    continue
+                entry = {k: v for k, v in entry.items() if k != "peers"}
+            entries.append(entry)
+        out[key] = entries
+    return out
 
 
 def _parse_snapshot(snapshot: dict) -> tuple[list[UpstreamConfig], list[HelmRepoConfig]]:
@@ -161,9 +199,15 @@ def _parse_snapshot(snapshot: dict) -> tuple[list[UpstreamConfig], list[HelmRepo
                              ("helm", parse_helm_repo, helm_repos)):
         for entry in snapshot.get(kind) or []:
             try:
-                if any(k in entry for k in ("credentials", "username", "password")):
+                if any(k in entry for k in ("credentials", "username", "password",
+                                            "username_file", "password_file")):
                     raise ValueError("credentials are forbidden in public catalogs")
-                if entry.get("sharing") != "public" or entry.get("visibility") != "public":
+                if entry.get("sharing") == "peers":
+                    # Shared with this replica only; fetched through the
+                    # primary, which keeps the credentials.
+                    entry = {k: v for k, v in entry.items() if k != "peers"}
+                    entry["default"] = False
+                elif entry.get("sharing") != "public" or entry.get("visibility") != "public":
                     raise ValueError("catalog contains a nonpublic source")
                 out.append(parse(entry))
             except (ValueError, KeyError, TypeError) as e:
@@ -300,8 +344,9 @@ class SourceRegistry:
                 self.store.publish_config_sources(snapshot)
             # Catalog removals, scope changes and URL changes revoke cached
             # shared manifests before they can be served on the next request.
-            active = {u.name: u.base_url for u in upstreams if u.sharing == "public"}
-            active.update({HELM_NS+r.name: r.base_url for r in helm_repos if r.sharing == "public"})
+            active = {u.storage_name: u.base_url for u in upstreams if u.sharing in ("public", "peers")}
+            active.update({HELM_NS+r.storage_name: r.base_url for r in helm_repos
+                           if r.sharing in ("public", "peers")})
             for namespace, old_url in getattr(self, "_shared_urls", {}).items():
                 if active.get(namespace) != old_url:
                     self.store.drop_namespace(namespace)
@@ -412,7 +457,8 @@ def _describe_oci(u: UpstreamConfig, policy, *, managed: bool) -> dict:
         "official_namespace": u.official_namespace, "default": u.default,
         "has_credentials": bool(u.username),
         "visibility": policy.visibility(f"{u.prefix}/_") if policy else u.visibility,
-        "sharing": u.sharing, "id": f"oci:{u.name}", "own_visibility": u.visibility, "managed": managed, "active": True,
+        "sharing": u.sharing, "peers": list(u.peers), "id": f"oci:{u.name}", "own_visibility": u.visibility,
+        "managed": managed, "active": True,
     }
 
 
@@ -421,7 +467,8 @@ def _describe_helm(r: HelmRepoConfig, policy, *, managed: bool) -> dict:
         "kind": "helm", "name": r.name, "base_url": r.base_url, "prefix": HELM_NS + r.name,
         "official_namespace": None, "default": False, "has_credentials": bool(r.username),
         "visibility": policy.visibility(HELM_NS + r.name) if policy else r.visibility,
-        "sharing": r.sharing, "id": f"helm:{r.name}", "own_visibility": r.visibility, "managed": managed, "active": True,
+        "sharing": r.sharing, "peers": list(r.peers), "id": f"helm:{r.name}", "own_visibility": r.visibility,
+        "managed": managed, "active": True,
     }
 
 
@@ -450,13 +497,13 @@ async def probe(http: httpx.AsyncClient, kind: str, base_url: str,
         resp = await http.send(req, stream=True, auth=auth if kind == "helm" else None)
         await resp.aclose()
     except httpx.ProxyError as e:
-        return {"ok": False, "url": url, "detail": f"upstream proxy refused the request: {e}"}
+        return {"ok": False, "url": url, "detail": f"upstream proxy refused the request: {redact(str(e))}"}
     except httpx.TimeoutException:
         where = "the upstream proxy or " if proxied else ""
         return {"ok": False, "url": url,
                 "detail": f"timed out: {where}{httpx.URL(url).host} is unreachable"}
     except httpx.HTTPError as e:
-        return {"ok": False, "url": url, "detail": f"{e.__class__.__name__}: {e}"}
+        return {"ok": False, "url": url, "detail": describe_exception(e)}
     status = resp.status_code
     if kind == "oci":
         ok = status == 200 or (status == 401 and "www-authenticate" in resp.headers)

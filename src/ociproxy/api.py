@@ -27,7 +27,7 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
-from .isolation import PROTOCOL, shared_repo
+from .isolation import PROTOCOL, PUBLIC, shared_repo
 from .accounts_api import AccountsAPI
 from .auth import AccessPolicy, Authenticator, Principal, role_at_least
 from .config import Config, validate_source_scope
@@ -152,6 +152,15 @@ class App:
             raise ValueError("each replication peer needs a unique token, separate from the local secret")
         if not config.is_primary and not (config.replication_id and config.replication_token):
             raise ValueError("replicas require REPLICATION_ID and REPLICATION_TOKEN for public-v2")
+        for source in [*config.upstreams, *config.helm_repos]:
+            if source.sharing != "peers":
+                continue
+            if not config.is_primary:
+                raise ValueError(f"source {source.name!r}: sharing = \"peers\" is only valid on the primary")
+            unknown = sorted(set(source.peers) - set(config.replication_peers))
+            if unknown:
+                log.warning("source %r is shared with unknown replication peers %s: they receive "
+                            "nothing until registered in replication.peers", source.name, ", ".join(unknown))
         self.config = config
         self.store = Store(config.storage_path)
         try:
@@ -160,7 +169,8 @@ class App:
             self.store.close()
             raise
         self.store.replication_enabled = config.is_primary
-        self.store.shareable_repo = lambda upstream, repo: shared_repo(self.config, upstream, repo)
+        self.store.shareable_repo = (lambda upstream, repo, peer=PUBLIC:
+                                     shared_repo(self.config, upstream, repo, peer))
         self.node_id = ensure_node_id(config.storage_path)
         self.metrics = Metrics()
         # Wakes public changelog long-polls on transferable changes.
@@ -228,7 +238,8 @@ class App:
             advertised = self.config.advertised_url or f"http://{self.config.listen}:{self.config.port}"
             self.tail = ReplicaTail(
                 self.store, self.primary_client, self.node_id, advertised.rstrip("/"),
-                fetch_blob=lambda digest: self.resolver.resolve_blob("@public-feed", "", digest),
+                fetch_blob=lambda digest, upstream=None, repo=None: self.resolver.resolve_blob(
+                    upstream or "@public-feed", repo or "", digest),
                 local_sources=self.sources,
                 cleanup=self.cleanup,
             )
@@ -350,7 +361,9 @@ class App:
     async def replication_catalog(self, request: Request) -> Response:
         if not self.check_replication(request):
             return registry_error(403, "DENIED", "invalid replication credential")
-        return JSONResponse(self.store.config_sources() or {"protocol": PROTOCOL, "upstreams": [], "helm": []})
+        from .sources import catalog_for_peer
+        snapshot = self.store.config_sources() or {"protocol": PROTOCOL, "upstreams": [], "helm": []}
+        return JSONResponse(catalog_for_peer(snapshot, request.headers["x-ociproxy-peer"]))
 
     async def replication_publication(self, request: Request) -> Response:
         from .sources import SourceError, spec_from_request
@@ -982,7 +995,7 @@ class App:
         try:
             while True:
                 token = self.changes.token()
-                events, scanned = self.store.public_events(since)
+                events, scanned = self.store.public_events(since, peer=request.headers["x-ociproxy-peer"])
                 remaining = deadline - time.monotonic()
                 if (scanned > since or events or remaining <= 0 or disconnected.done()
                         or generation != self.sync_generation):
@@ -1012,7 +1025,7 @@ class App:
         upstream = request.query_params.get("upstream", LOCAL)
         repo = request.query_params.get("repo", "")
         ref = request.query_params.get("reference", "")
-        if not shared_repo(self.config, upstream, repo):
+        if not shared_repo(self.config, upstream, repo, request.headers["x-ociproxy-peer"]):
             return registry_error(404, "NAME_UNKNOWN", "not a shared public repository")
         try:
             if upstream.startswith(HELM_NS):
@@ -1040,7 +1053,7 @@ class App:
         self._note_replica(request, pull=True)
         upstream = request.query_params.get("upstream", LOCAL)
         repo = request.query_params.get("repo", "")
-        if not shared_repo(self.config, upstream, repo):
+        if not shared_repo(self.config, upstream, repo, request.headers["x-ociproxy-peer"]):
             return registry_error(404, "NAME_UNKNOWN", "not a shared public repository")
         try:
             tags = await self.resolver.list_tags(upstream, repo)
@@ -1068,7 +1081,7 @@ class App:
         if upstream == "@public-feed":
             permitted = self.store.public_blob(digest)
         else:
-            permitted = shared_repo(self.config, upstream, repo)
+            permitted = shared_repo(self.config, upstream, repo, request.headers["x-ociproxy-peer"])
             if permitted:
                 try:
                     proof_fetch = await self.resolver.authorize_blob(upstream, repo, digest)

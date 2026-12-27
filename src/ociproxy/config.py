@@ -26,6 +26,24 @@ _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 VISIBILITIES = ("public", "private")
 
+# "local": this node only. "public": every replica (anonymous sources only).
+# "peers": only the replication peers named in the source's ``peers`` list;
+# credentials stay on the primary, which serves the content to those peers.
+SHARING_SCOPES = ("local", "public", "peers")
+
+# Storage namespace prefix of a peer-scoped source ("peers:<name>").
+PEERS_NS = "peers:"
+
+
+def storage_name(name: str, sharing: str) -> str:
+    """Cache namespace of a source: shared, peer-scoped and local content
+    never share a namespace, so a scope change can't expose cached data."""
+    if sharing == "public":
+        return name
+    if sharing == "peers":
+        return PEERS_NS + name
+    return f"private:{name}"
+
 # Docker Hub's API host differs from the registry name clients use (docker.io).
 _DOCKER_HUB_HOSTS = {h: "docker.io" for h in
                      ("docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com")}
@@ -59,10 +77,12 @@ class UpstreamConfig:
     # "public" | "private"; None inherits the default visibility.
     visibility: str | None = "private"
     sharing: str = "local"
+    # sharing="peers" only: replication peer IDs allowed to receive it.
+    peers: tuple[str, ...] = ()
 
     @property
     def storage_name(self) -> str:
-        return self.name if self.sharing == "public" else f"private:{self.name}"
+        return storage_name(self.name, self.sharing)
 
     def normalize_repo(self, repo: str) -> str:
         if self.official_namespace and "/" not in repo:
@@ -80,10 +100,11 @@ class HelmRepoConfig:
     password: str | None = None
     visibility: str | None = "private"
     sharing: str = "local"
+    peers: tuple[str, ...] = ()
 
     @property
     def storage_name(self) -> str:
-        return self.name if self.sharing == "public" else f"private:{self.name}"
+        return storage_name(self.name, self.sharing)
 
 
 @dataclass
@@ -178,18 +199,34 @@ class Config:
 
 def _sharing(entry: dict) -> str:
     sharing = entry.get("sharing", "local")
-    if sharing not in ("local", "public"):
-        raise ValueError('sharing must be "local" or "public"')
+    if sharing not in SHARING_SCOPES:
+        raise ValueError('sharing must be "local", "public" or "peers"')
     return sharing
 
 
+def _peers(entry: dict, sharing: str) -> tuple[str, ...]:
+    peers = entry.get("peers")
+    if peers in (None, [], ()):
+        return ()
+    if sharing != "peers":
+        raise ValueError('peers is only allowed with sharing = "peers"')
+    if not isinstance(peers, (list, tuple)) or not all(isinstance(p, str) for p in peers):
+        raise ValueError("peers must be a list of replication peer IDs")
+    for p in peers:
+        if not _NAME_RE.fullmatch(p):
+            raise ValueError(f"invalid replication peer ID {p!r}")
+    return tuple(sorted(set(peers)))
+
+
 def validate_source_scope(source) -> None:
-    if source.sharing not in ("local", "public"):
-        raise ValueError('sharing must be "local" or "public"')
+    if source.sharing not in SHARING_SCOPES:
+        raise ValueError('sharing must be "local", "public" or "peers"')
     if source.sharing == "public" and (
         source.visibility != "public" or source.username or source.password
     ):
         raise ValueError("shared sources require visibility=public and anonymous upstream access")
+    if source.sharing != "peers" and getattr(source, "peers", ()):
+        raise ValueError('peers is only allowed with sharing = "peers"')
     from urllib.parse import urlsplit
     url = urlsplit(source.base_url)
     if url.username or url.password:
@@ -241,6 +278,7 @@ def parse_upstream(entry: dict, *, allow_files: bool = False) -> UpstreamConfig:
         official_namespace=entry.get("official_namespace") or None,
     )
     u.sharing = _sharing(entry)
+    u.peers = _peers(entry, u.sharing)
     u.visibility = _visibility(entry.get("visibility", "private"), f"upstream {u.name}")
     validate_source_scope(u)
     if not u.base_url.startswith(("http://", "https://")):
@@ -263,6 +301,7 @@ def parse_helm_repo(entry: dict, *, allow_files: bool = False) -> HelmRepoConfig
         password=password,
     )
     r.sharing = _sharing(entry)
+    r.peers = _peers(entry, r.sharing)
     r.visibility = _visibility(entry.get("visibility", "private"), f"helm repo {r.name}")
     validate_source_scope(r)
     if not _NAME_RE.fullmatch(r.name):
@@ -333,7 +372,8 @@ def load_config(
 
     replication = raw.get("replication", {})
     replication_id = _env("REPLICATION_ID") or replication.get("id", "")
-    replication_token = _env("REPLICATION_TOKEN") or replication.get("token", "")
+    # Secrets mounted from files often end in a newline: never send it.
+    replication_token = (_env("REPLICATION_TOKEN") or replication.get("token", "")).strip()
     replication_peers = replication.get("peers", {})
     if _env("REPLICATION_PEERS"):
         replication_peers = json.loads(_env("REPLICATION_PEERS"))
@@ -344,6 +384,9 @@ def load_config(
             raise ValueError("each replication peer needs a valid ID and a nonempty token")
         if not isinstance(peer["token"], str) or not isinstance(peer.get("publish", False), bool):
             raise ValueError("peer token must be a string and publish must be a boolean")
+        peer["token"] = peer["token"].strip()
+        if not peer["token"]:
+            raise ValueError("each replication peer needs a valid ID and a nonempty token")
     primary_url = _env("PRIMARY_URL") or node.get("primary_url")
     if role == "replica" and not primary_url:
         raise ValueError("replicas require a primary: set OCIPROXY_PRIMARY_URL or node.primary_url")

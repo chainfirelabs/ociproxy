@@ -251,7 +251,11 @@ class HelmResolver:
 
     async def record(self, namespace: str, repo: str, reference: str) -> ManifestRecord:
         """Pointer lookup for /internal/pull/manifest (primary side)."""
-        name = namespace[len(HELM_NS):]
+        from .isolation import find_helm_source
+        source = find_helm_source(self.config, namespace[len(HELM_NS):])
+        if source is None:
+            raise ResolveError(404, "unknown helm repo")
+        name = source.name
         if not self.knows(name):
             raise ResolveError(404, f"unknown helm repo {name!r}")
         if repo == INDEX_REPO and reference == INDEX_REF:

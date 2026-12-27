@@ -142,6 +142,46 @@ own local administrator can administer the shared catalog. Failed publication
 has no local private-source fallback. Configuration-file entries are read-only
 in the UI; explicitly public replica config entries are proposed at connection.
 
+## Sharing with specific replicas (`sharing = "peers"`)
+
+Since 1.2.0 a source on the **primary** can be shared with named replicas only:
+
+```toml
+[[upstream]]
+name = "team"
+base_url = "https://registry.internal.example"
+sharing = "peers"
+peers = ["site-a"]          # replication peer IDs from [replication.peers]
+visibility = "private"      # how site-a serves it to its own clients
+username = "robot"          # credentials are allowed and stay on the primary
+password_file = "/run/secrets/team-password"
+```
+
+- Only the listed peers receive the catalog entry, its manifests, Helm index
+  and chart pointers, and its layers. Every other peer's catalog, changelog and
+  pull endpoints treat the source as unknown. Peers never see the `peers` list,
+  so a replica cannot learn which other sites exist.
+- Credentials never leave the primary. A listed replica fetches content
+  through the primary's `/replication/v2/pull/*` endpoints with its own peer
+  token, exactly like public content. Removing a peer from the list (or
+  deleting the source) revokes it: the replica loses the catalog entry and drops
+  what it cached from it on the next catalog update.
+- Content is cached under its own namespace (`peers:<name>`, or
+  `helm/peers:<name>`), apart from public and local caches. Peer-scoped layers
+  never count as public: a public manifest that names the same digest cannot
+  export them through the public feed or `@public-feed` fetches. Prefetched
+  layers are fetched by the replica through their granting repository, so it
+  records the same scoped provenance.
+- On the replica the source is read-only, uses the visibility set on the
+  primary (`private` by default: signed-in users only) and is never the default
+  upstream for unprefixed pulls.
+- `sharing = "peers"` is only valid on the primary. In the web UI, choose
+  **Share with specific replicas** and list the replication IDs; the peer list
+  can be edited later, the scope itself still requires delete/recreate. Unknown
+  peer IDs are refused in the UI and logged at startup for config entries.
+- A replica older than 1.2.0 that is listed receives the catalog entry but
+  rejects it (it accepts only public entries), so it gets nothing.
+
 Account and token CLI commands now operate on the node/database named by their
 configuration, for either role. No user records are synchronized.
 

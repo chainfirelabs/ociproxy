@@ -21,6 +21,7 @@ from .isolation import direct_source
 from .config import Config
 from .metrics import Metrics
 from .notify import ChangeSignal
+from .redact import describe_exception
 from .store import LOCAL, ManifestRecord, Store
 from .upstream import UpstreamClient, UpstreamError
 
@@ -416,7 +417,7 @@ class Resolver:
         except Exception as e:  # noqa: BLE001 - any failure means "serve cached"
             log.warning(
                 "revalidating %s/%s:%s failed, serving cached %s: %s",
-                upstream, repo, reference, rec.digest, e,
+                upstream, repo, reference, rec.digest, describe_exception(e),
             )
             self.metrics.inc("ociproxy_source_errors_total")
             self.metrics.inc("ociproxy_manifest_requests_total", result="stale")

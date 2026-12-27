@@ -170,6 +170,28 @@ SOURCE_TYPES = ("oci", "helm")
 # key, so it can't clash with "<kind>/<name>") and a meta row.
 CONFIG_SOURCES_KEY = "config"
 CONFIG_SOURCES_META = "config_sources"
+
+
+def _peer_namespace(upstream: str) -> bool:
+    """A peer-scoped source's cache namespace ("peers:<n>" / "helm/peers:<n>")."""
+    upstream = upstream.removeprefix(HELM_NS)
+    return upstream.startswith("peers:")
+
+
+class _Scope:
+    """Replication scope sentinel; see isolation.py."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+# Public sources only (the default everywhere a client could be served).
+PUBLIC = _Scope("PUBLIC")
+# Public sources plus peer-scoped sources shared with any replication peer.
+ANY_PEER = _Scope("ANY_PEER")
 _USER_COLS = ("username", "role", "source", "password_hash", "disabled", "created_at", "updated_at")
 _TOKEN_COLS = ("id", "username", "name", "secret_hash", "created_at", "expires_at")
 
@@ -267,7 +289,7 @@ class Store:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         self._sweep_tmp()
         self._lock = threading.RLock()
-        self.shareable_repo = lambda upstream, repo: True
+        self.shareable_repo = lambda upstream, repo, peer=PUBLIC: True
         self.replication_enabled = True
         self._listeners: list[Callable[[], None]] = []
         self._account_listeners: list[Callable[[], None]] = []
@@ -379,7 +401,7 @@ class Store:
             new = cur.rowcount == 1
             if origin:
                 self.db.execute("INSERT OR IGNORE INTO blob_grants VALUES (?,?,?)", (*origin, digest))
-            if ((new or origin) and self.replication_enabled and self._public_blob_locked(digest)
+            if ((new or origin) and self.replication_enabled and self._public_blob_locked(digest, ANY_PEER)
                 and not self.db.execute("SELECT 1 FROM changelog WHERE kind='blob' AND digest=?", (digest,)).fetchone()):
                 self.db.execute(
                     "INSERT INTO changelog (kind, digest) VALUES ('blob', ?)", (digest,)
@@ -437,7 +459,7 @@ class Store:
             for upstream, repo, ref, digest, media, body in rows:
                 self.db.executemany("INSERT OR IGNORE INTO manifest_blob_refs VALUES (?,?,?,?)",
                     [(upstream,repo,ref,blob) for blob in referenced_blobs(body)])
-                if self.shareable_repo(upstream, repo):
+                if self.shareable_repo(upstream, repo, ANY_PEER):
                     self.db.execute("INSERT INTO changelog(kind,upstream,repo,reference,digest,media_type,bytes) VALUES ('manifest',?,?,?,?,?,?)",
                                     (upstream,repo,ref,digest,media,body))
                     for blob in referenced_blobs(body):
@@ -447,18 +469,34 @@ class Store:
             self.db.commit()
         self._notify()
 
-    def _public_blob_locked(self, digest: str) -> bool:
+    def _public_blob_locked(self, digest: str, peer=PUBLIC) -> bool:
         for upstream, repo in self.db.execute("SELECT upstream, repo FROM blob_grants WHERE digest=?", (digest,)):
-            if (upstream == "@public-feed" and not self.replication_enabled) or self.shareable_repo(upstream, repo):
+            if (upstream == "@public-feed" and not self.replication_enabled) or self.shareable_repo(upstream, repo, peer):
                 return True
         return False
 
-    def public_blob(self, digest: str) -> bool:
+    def public_blob(self, digest: str, peer=PUBLIC) -> bool:
+        """Whether a blob has proven provenance in a source shared at ``peer``
+        scope. PUBLIC (default) never counts peer-scoped grants."""
         with self._lock:
-            return self._public_blob_locked(digest)
+            return self._public_blob_locked(digest, peer)
 
-    def public_events(self, since: int, limit: int = 500) -> tuple[list, int]:
-        """Scan a bounded batch and advance past excluded events too."""
+    def peer_blob_grant(self, digest: str, peer: str) -> tuple[str, str] | None:
+        """A peer-scoped (upstream, repo) grant through which ``peer`` may
+        fetch this blob, for blobs that are not public."""
+        with self._lock:
+            for upstream, repo in self.db.execute(
+                    "SELECT upstream, repo FROM blob_grants WHERE digest=? ORDER BY upstream, repo", (digest,)):
+                if (_peer_namespace(upstream) and self.shareable_repo(upstream, repo, peer)):
+                    return upstream, repo
+        return None
+
+    def public_events(self, since: int, limit: int = 500, peer=PUBLIC) -> tuple[list, int]:
+        """Scan a bounded batch and advance past excluded events too.
+
+        ``peer`` filters the feed for one replication peer: peer-scoped
+        manifests, blobs and catalog entries reach only the peers they list.
+        """
         events = self.changelog_since(since, limit=limit)
         scanned = events[-1].serial if events else self.current_serial()
         public = []
@@ -472,15 +510,27 @@ class Store:
                     # Keep the request acknowledgeable without exporting its
                     # newly private names or instructing deletion of that data.
                     body = json.dumps({"job_id": payload["job_id"], "targets": [list(t) for t in targets
-                                       if t[0] != LOCAL and self.shareable_repo(t[0], t[1])]}).encode()
+                                       if t[0] != LOCAL and self.shareable_repo(t[0], t[1], peer)]}).encode()
                     event = replace(event, bytes=body, digest='sha256:' + hashlib.sha256(body).hexdigest())
                 except (ValueError, TypeError, KeyError):
                     continue
-            if self.event_is_public(event):
-                public.append(event)
+            if not self.event_is_public(event, peer):
+                if event.kind == "blob" and isinstance(peer, str):
+                    # Not public, but maybe peer-scoped for this peer: tell it
+                    # which repository authorizes the fetch.
+                    grant = self.peer_blob_grant(event.digest, peer)
+                    if grant:
+                        public.append(replace(event, upstream=grant[0], repo=grant[1]))
+                continue
+            if event.kind == SOURCE_KIND and event.reference == CONFIG_SOURCES_KEY:
+                from .sources import catalog_for_peer
+                body = json.dumps(catalog_for_peer(json.loads(event.bytes), peer),
+                                  sort_keys=True, separators=(",", ":")).encode()
+                event = replace(event, bytes=body, digest="sha256:" + hashlib.sha256(body).hexdigest())
+            public.append(event)
         return public, scanned
 
-    def event_is_public(self, event) -> bool:
+    def event_is_public(self, event, peer=PUBLIC) -> bool:
         if event.kind == "cleanup":
             from .cleanup import validate_targets
             try:
@@ -488,12 +538,14 @@ class Store:
                 targets = validate_targets(payload["targets"])
                 job = payload["job_id"]
                 return (isinstance(job, str) and len(job) == 32 and all(c in '0123456789abcdef' for c in job)
-                        and all(t[0] != LOCAL and self.shareable_repo(t[0], t[1]) for t in targets))
+                        and all(t[0] != LOCAL and self.shareable_repo(t[0], t[1], peer) for t in targets))
             except (ValueError, TypeError, KeyError):
                 return False
         if event.kind == "manifest":
-            return self.shareable_repo(event.upstream, event.repo)
+            return self.shareable_repo(event.upstream, event.repo, peer)
         if event.kind == "blob":
+            # Only publicly proven blobs go out under the public feed name;
+            # peer-scoped ones are rewritten to their grant by public_events.
             return self.public_blob(event.digest)
         if event.kind == SOURCE_KIND and event.reference == CONFIG_SOURCES_KEY:
             current = self.config_sources()
@@ -551,7 +603,7 @@ class Store:
             self.db.execute("DELETE FROM manifest_blob_refs WHERE upstream=? AND repo=? AND reference=?", (upstream, repo, reference))
             self.db.executemany("INSERT OR IGNORE INTO manifest_blob_refs VALUES (?,?,?,?)",
                 [(upstream,repo,reference,blob) for blob in referenced_blobs(manifest_bytes)])
-            if self.replication_enabled and self.shareable_repo(upstream, repo):
+            if self.replication_enabled and self.shareable_repo(upstream, repo, ANY_PEER):
                 self.db.execute(
                     "INSERT INTO changelog (kind, upstream, repo, reference, digest, bytes, media_type) "
                     "VALUES ('manifest', ?, ?, ?, ?, ?, ?)",
@@ -561,7 +613,7 @@ class Store:
                 # after a public manifest explicitly references it.
                 for blob in referenced_blobs(manifest_bytes):
                     if (self.db.execute("SELECT 1 FROM blobs WHERE digest=?", (blob,)).fetchone()
-                        and self._public_blob_locked(blob)
+                        and self._public_blob_locked(blob, ANY_PEER)
                         and not self.db.execute("SELECT 1 FROM changelog WHERE kind='blob' AND digest=?", (blob,)).fetchone()):
                         self.db.execute("INSERT INTO changelog (kind, digest) VALUES ('blob', ?)", (blob,))
             self.db.commit()
@@ -788,7 +840,8 @@ class Store:
                 previous = json.loads(row[0])
                 if previous.get("owner") != expected_owner or previous.get("sharing") != "public":
                     raise PermissionError("catalog source belongs to another owner")
-            source_name = name if row and json.loads(row[0]).get("sharing") == "public" else f"private:{name}"
+            from .config import storage_name
+            source_name = storage_name(name, json.loads(row[0]).get("sharing", "local") if row else "local")
             namespace = source_name if kind == "oci" else HELM_NS+source_name
             n = self.db.execute(
                 "DELETE FROM sources WHERE kind = ? AND name = ?", (kind, name)

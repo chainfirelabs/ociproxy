@@ -8,7 +8,8 @@ INDEX_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OCIProxy</title>
-<link rel="icon" type="image/png" sizes="512x512" href="/logo.png">
+<link rel="icon" type="image/png" sizes="256x256" href="/favicon.png">
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
 <link rel="apple-touch-icon" href="/logo.png">
 <style>
   /* Theme shared with ChainFire Labs' TestBench: charcoal surfaces, one
@@ -317,7 +318,7 @@ INDEX_HTML = """<!DOCTYPE html>
     content: ""; position: absolute; top: -1px; left: 22px; right: 22px; height: 1px;
     background: linear-gradient(90deg, transparent, var(--accent), transparent);
   }
-  .login-logo { width: 84px; height: 84px; border-radius: 20px; margin-bottom: 16px;
+  .login-logo { width: 120px; height: 120px; background: var(--bg); border-radius: 24px; margin-bottom: 20px;
                 box-shadow: 0 0 0 1px var(--border), 0 10px 34px -8px #f6931d59; }
   .login-card h1 {
     margin: 0 0 4px; font-size: 21px; font-weight: 650;
@@ -425,7 +426,8 @@ INDEX_HTML = """<!DOCTYPE html>
             <label>Base URL<input id="src-url" required placeholder="https://registry.example.com"></label>
             <label class="oci-only">Official namespace<input id="src-ns" maxlength="64" placeholder="e.g. library (Docker Hub)"></label>
             <label>Visibility<select id="src-vis"><option value="private">private</option><option value="public">public</option></select></label>
-            <label>Sharing<select id="src-sharing"><option value="local">This node only</option><option value="public">Publish to public cluster catalog</option></select></label>
+            <label>Sharing<select id="src-sharing"><option value="local">This node only</option><option value="public">Publish to public cluster catalog</option><option value="peers" id="src-sharing-peers">Share with specific replicas (primary only)</option></select></label>
+            <label id="src-peers-wrap">Replicas<input id="src-peers" maxlength="512" placeholder="replication IDs, e.g. site-a, site-b"></label>
             <label>Username<input id="src-user" autocomplete="off" placeholder="optional"></label>
             <label>Password / token<input id="src-pass" type="password" autocomplete="new-password" placeholder="optional"></label>
             <label class="check oci-only"><input type="checkbox" id="src-default"> Default for unprefixed pulls</label>
@@ -597,7 +599,9 @@ async function api(path, opts) {
   return body;
 }
 
+let nodeRole = '';
 function renderOverview(o) {
+  nodeRole = o.role || '';
   const role = document.getElementById('role');
   role.textContent = o.role + (o.node_error ? ' (unreachable)' : '');
   role.className = 'badge ' + o.role;
@@ -678,12 +682,17 @@ function renderUpstreams(items) {
         '<td data-label="Base URL" class="mono dim"><div>' + esc(u.base_url) + '</div></td>' +
         '<td data-label="Default"><div>' + (u.default ? '<span class="yes">yes</span>' : '<span class="no">no</span>') + '</div></td>' +
         '<td data-label="Creds"><div>' + creds + '</div></td>' +
-        '<td data-label="Visibility"><div><span class="pill ' + esc(u.visibility) + '">' + esc(u.visibility || '-') + '</span><div class="hint">' + (u.sharing === 'public' ? 'Shared public catalog' : 'This node only') + '</div></div></td>' +
+        '<td data-label="Visibility"><div><span class="pill ' + esc(u.visibility) + '">' + esc(u.visibility || '-') + '</span><div class="hint">' + esc(sharingHint(u)) + '</div></div></td>' +
         '<td data-label="Source"><div>' + source + '</div></td>' +
         (hasActions ? '<td class="src-actions">' + actions + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table>';
 }
 
+function sharingHint(u) {
+  if (u.sharing === 'public') return 'Shared public catalog';
+  if (u.sharing === 'peers') return u.peers && u.peers.length ? 'Replicas: ' + u.peers.join(', ') : 'Shared by the primary';
+  return 'This node only';
+}
 function srcKindChanged() {
   const oci = document.getElementById('src-kind').value === 'oci';
   document.querySelectorAll('#src-form .oci-only').forEach(e => e.style.display = oci ? '' : 'none');
@@ -714,6 +723,8 @@ function openSourceForm(kind, item) {
   f('src-vis').value = item ? (item.own_visibility || 'private') : 'private';
   f('src-sharing').value = item ? (item.sharing || 'local') : 'local';
   f('src-sharing').disabled = !!item;
+  f('src-sharing-peers').disabled = nodeRole !== 'primary';
+  f('src-peers').value = item && item.peers ? item.peers.join(', ') : '';
   f('src-default').checked = !!(item && item.default);
   f('src-user').value = '';
   f('src-pass').value = '';
@@ -736,6 +747,7 @@ function sourceBody() {
   const oci = v('src-kind') === 'oci';
   const body = {kind: v('src-kind'), name: v('src-name'), base_url: v('src-url'),
                 visibility: v('src-vis') || 'private', sharing: v('src-sharing')};
+  if (body.sharing === 'peers') body.peers = v('src-peers').split(/[ ,]+/).filter(Boolean);
   if (oci) {
     body.prefix = v('src-prefix') || null;
     body.official_namespace = v('src-ns') || null;
@@ -747,7 +759,9 @@ function sourceBody() {
   return body;
 }
 function srcSharingChanged() {
-  const shared = document.getElementById('src-sharing').value === 'public';
+  const sharing = document.getElementById('src-sharing').value;
+  document.getElementById('src-peers-wrap').style.display = sharing === 'peers' ? '' : 'none';
+  const shared = sharing === 'public';
   if (shared) document.getElementById('src-vis').value = 'public';
   document.getElementById('src-vis').disabled = shared;
   document.getElementById('src-user').disabled = shared;
@@ -767,7 +781,7 @@ document.getElementById('upstreams').addEventListener('click', async e => {
   if (d.edit !== undefined) { openSourceForm(null, sources[Number(d.edit)]); return; }
   if (d.del === undefined) return;
   const u = sources[Number(d.del)];
-  if (!confirm('Delete ' + u.name + (u.sharing === 'public' ? '? Remove it from the shared public catalog?' : '? Remove its local cache?'))) return;
+  if (!confirm('Delete ' + u.name + (u.sharing === 'public' ? '? Remove it from the shared public catalog?' : u.sharing === 'peers' ? '? Its replicas lose it too.' : '? Remove its local cache?'))) return;
   try {
     await api('/api/sources/' + u.kind + '/' + encodeURIComponent(u.name), {method: 'DELETE'});
     if (editing && editing.kind === u.kind && editing.name === u.name) closeSourceForm();

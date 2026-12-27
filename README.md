@@ -1,13 +1,15 @@
 # OCIProxy
 
-![OCIProxy](ociproxy.png)
-
-[GitHub repository](https://github.com/chainfirelabs/ociproxy)
+<p align="center">
+  <img src="webapp/src/ociproxy_ui/logo.png" alt="OCIProxy logo" width="160">
+</p>
 
 Cache Docker/OCI images and Helm charts with a primary and optional replicas.
 
 - **Shared:** explicitly public registries and Helm repositories.
 - **Independent:** each node's users, passwords, tokens and private repositories.
+
+![OCIProxy dashboard showing storage totals and the proxied registries and Helm repositories](docs/images/dashboard.png)
 
 Upgrading existing storage? Follow the [migration guide](docs/ISOLATION.md#existing-deployments-explicit-offline-migration) first.
 
@@ -23,8 +25,8 @@ registry (`docker pull`, Helm) and `https://<name>/` is the web UI. Traefik is
 the only container that binds host ports (80 and 443); port 80 only redirects
 to HTTPS.
 
-Both stacks pull the published images `ghcr.io/chainfirelabs/ociproxy:1.1.0` and
-`ghcr.io/chainfirelabs/ociproxy/ui:1.1.0`.
+Both stacks pull the published images `ghcr.io/chainfirelabs/ociproxy:1.2.2` and
+`ghcr.io/chainfirelabs/ociproxy/ui:1.2.2`.
 
 ### Requirements
 
@@ -265,11 +267,11 @@ keeps upgrades of the chart and the images separate:
 ```yaml
 image:
   repository: ghcr.io/chainfirelabs/ociproxy
-  tag: "1.1.0"
+  tag: "1.2.2"
 ui:
   image:
     repository: ghcr.io/chainfirelabs/ociproxy/ui
-    tag: "1.1.0"
+    tag: "1.2.2"
 config:
   # Signed-in users only, unless a source or [access] rule says otherwise.
   defaultVisibility: private
@@ -464,6 +466,11 @@ To share a Docker or Helm source, set **both** `sharing: public` and
 `visibility: public` in Helm values (or `sharing = "public"` and
 `visibility = "public"` in TOML). Shared sources must allow anonymous upstream
 access. New sources default to private/local.
+
+To share a source with **some** replicas only (for example a private registry
+for site A but not site B), set `sharing: peers` and `peers: [site-a]` on the
+primary. Credentials stay on the primary; see
+[Sharing with specific replicas](docs/ISOLATION.md#sharing-with-specific-replicas-sharing--peers).
 
 For an existing installation, also read the [OCIProxy naming upgrade notes](docs/RENAME.md).
 

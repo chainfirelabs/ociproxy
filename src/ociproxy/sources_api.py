@@ -26,6 +26,7 @@ from starlette.routing import Route
 
 from .accounts_api import _error, _json
 from .auth import AccountError
+from .config import storage_name
 from .sources import SourceError, probe, spec_from_request
 
 if TYPE_CHECKING:
@@ -108,6 +109,14 @@ class SourcesAPI:
             sealed = self.registry.box.seal(kind, name, *creds)
         if spec["sharing"] == "public" and sealed:
             raise SourceError("shared public sources cannot contain upstream credentials")
+        if spec["sharing"] == "peers":
+            if not self.config.is_primary:
+                raise SourceError("only the primary can share a source with specific peers")
+            if not spec.get("peers"):
+                raise SourceError("name at least one replication peer to share with")
+            unknown = sorted(set(spec["peers"]) - set(self.config.replication_peers))
+            if unknown:
+                raise SourceError(f"unknown replication peer(s): {', '.join(unknown)}")
         old = self.store.get_source(kind, name)
         if old and old["spec"].get("sharing", "local") != spec["sharing"]:
             raise SourceError("delete and recreate a source to change sharing scope", 409)
@@ -117,7 +126,7 @@ class SourcesAPI:
             await self._publish(kind, name, spec)
             return
         if old and old["spec"].get("base_url") != spec["base_url"]:
-            namespace = name if spec["sharing"] == "public" else f"private:{name}"
+            namespace = storage_name(name, spec["sharing"])
             await asyncio.to_thread(self.store.drop_namespace, namespace if kind == "oci" else "helm/"+namespace)
         await asyncio.to_thread(self.store.put_source, kind, name, spec, sealed)
 

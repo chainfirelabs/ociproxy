@@ -43,11 +43,14 @@ async def test_ui_serves_dashboard(primary):
         assert ">&copy; ChainFire Labs</a>" in r.text and "@ChainFire" not in r.text
         assert r.headers["x-frame-options"] == "DENY"
         assert r.headers["referrer-policy"] == "no-referrer"
-        assert '<link rel="icon" type="image/png" sizes="512x512" href="/logo.png">' in r.text
-        for icon in ("/logo.png", "/favicon.ico"):
+        assert '<link rel="icon" type="image/png" sizes="256x256" href="/favicon.png">' in r.text
+        for icon in ("/logo.png", "/favicon.png"):
             ri = await c.get(icon)
             assert ri.status_code == 200 and ri.headers["content-type"] == "image/png", icon
             assert ri.content.startswith(b"\x89PNG"), icon
+        ico = await c.get("/favicon.ico")
+        assert ico.status_code == 200 and ico.headers["content-type"] == "image/x-icon"
+        assert ico.content.startswith(b"\x00\x00\x01\x00")
 
 
 async def test_ui_api_requires_sign_in(primary):

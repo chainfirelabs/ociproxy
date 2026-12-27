@@ -8,7 +8,7 @@ volumes. Do not mix legacy nodes with public-v2 nodes.
 ## Primary
 
 Images are published to [GitHub Container Registry](https://github.com/chainfirelabs/ociproxy/pkgs/container/ociproxy)
-as `ghcr.io/chainfirelabs/ociproxy:1.1.0` and `ghcr.io/chainfirelabs/ociproxy/ui:1.1.0`.
+as `ghcr.io/chainfirelabs/ociproxy:1.2.2` and `ghcr.io/chainfirelabs/ociproxy/ui:1.2.2`.
 The chart defaults to both (its `appVersion`); set `image.tag` and
 `ui.image.tag` together to pin another version.
 The [README](../README.md#install-with-helm) has complete production values
@@ -18,7 +18,7 @@ The chart is published to GHCR as an OCI artifact on every release:
 
 ```sh
 helm upgrade --install primary oci://ghcr.io/chainfirelabs/ociproxy/charts/ociproxy \
-  --version 0.8.0 --namespace registry --create-namespace \
+  --version 0.9.2 --namespace registry --create-namespace \
   -f common.yaml -f primary.yaml
 ```
 
@@ -105,7 +105,19 @@ config:
 ```
 
 `existingSecret` cannot be combined with an inline `password` or with
-`sharing: public`. The Secret must exist in the release namespace before the
+`sharing: public`. It can be used with `sharing: peers`, which shares the
+source with the listed replicas only while the credentials stay on the primary:
+
+```yaml
+config:
+  upstreams:
+    - name: team
+      base_url: https://registry.internal.example
+      sharing: peers
+      peers: [site-a]
+      existingSecret: team-pull-creds
+```
+ The Secret must exist in the release namespace before the
 pods start. Credentials are read at startup: restart the node pods
 (`kubectl rollout restart statefulset/...`) after rotating a Secret.
 

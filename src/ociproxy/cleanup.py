@@ -8,7 +8,7 @@ import shutil
 import time
 import uuid
 
-from .store import LOCAL, parse_digest
+from .store import ANY_PEER, LOCAL, parse_digest
 
 MAX_TARGETS = 2000
 PREVIEW_TTL = 300
@@ -177,7 +177,7 @@ class Cleanup:
                 raise ValueError("selection includes too many platform manifests; select fewer images")
             protected = protected_keys_locked(self.store, keys, rows)
             blocked = {k for k in keys if k in protected or (k[0] == LOCAL and not include_pushed)
-                       or (scope == "public" and (k[0] == LOCAL or not self.store.shareable_repo(*k[:2])))}
+                       or (scope == "public" and (k[0] == LOCAL or not self.store.shareable_repo(*k[:2], ANY_PEER)))}
             keys -= blocked
             payload = {"scope": scope, "targets": [[*key, rows[key]["digest"]] for key in sorted(keys)]}
             token = uuid.uuid4().hex
@@ -197,7 +197,7 @@ class Cleanup:
         protected = protected_keys_locked(self.store, candidates, rows)
         result = {"deleted": 0, "protected": 0, "changed": 0, "missing": 0, "blobs": 0, "bytes": 0}
         for key, digest in wanted.items():
-            if public and (key[0] == LOCAL or not self.store.shareable_repo(*key[:2])):
+            if public and (key[0] == LOCAL or not self.store.shareable_repo(*key[:2], ANY_PEER)):
                 result["protected"] += 1
             elif key not in rows:
                 result["missing"] += 1
@@ -212,7 +212,7 @@ class Cleanup:
         return result
 
     def _affected_locked(self, targets):
-        keys = {tuple(t[:3]) for t in targets if t[0] != LOCAL and self.store.shareable_repo(t[0], t[1])}
+        keys = {tuple(t[:3]) for t in targets if t[0] != LOCAL and self.store.shareable_repo(t[0], t[1], ANY_PEER)}
         return {digest for up, repo, ref, digest in self.store.db.execute("SELECT * FROM manifest_blob_refs")
                 if (up, repo, ref) in keys}
 

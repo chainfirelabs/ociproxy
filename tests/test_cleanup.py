@@ -31,7 +31,7 @@ def image(store, up='public', repo='app', ref='latest', data=b'layer', children=
 @pytest.fixture
 def engine(tmp_path):
     store = Store(str(tmp_path))
-    store.shareable_repo = lambda up, repo: up == 'public'
+    store.shareable_repo = lambda up, repo, peer=None: up == 'public'
     config = Config(role='primary', storage_path=str(tmp_path), gc_blob_grace=0)
     manager = Cleanup(store, config)
     yield manager
@@ -363,14 +363,14 @@ def test_cleanup_stays_acknowledgeable_without_exporting_newly_private_names(eng
     key, _, _ = image(engine.store)
     preview = engine.preview({'scope':'public','targets':[key]})
     job = engine.execute(preview['preview_id'])['job_id']
-    engine.store.shareable_repo = lambda up, repo: False
+    engine.store.shareable_repo = lambda up, repo, peer=None: False
     events, _ = engine.store.public_events(0)
     event = next(e for e in events if e.kind == 'cleanup')
     payload = json.loads(event.bytes)
     assert payload == {'job_id':job,'targets':[]}
     assert b'public' not in event.bytes and b'app' not in event.bytes
     receiver = Store(str(tmp_path / 'receiver'))
-    receiver.shareable_repo = lambda up, repo: False
+    receiver.shareable_repo = lambda up, repo, peer=None: False
     try:
         cleanup = Cleanup(receiver, Config(role='replica', storage_path=str(tmp_path / 'receiver')))
         assert cleanup.apply_public(payload)['deleted'] == 0

@@ -193,5 +193,6 @@ revalidation, garbage collection and protocol input validation.
 
 Known limits: public catalog changes require the primary; offline nodes converge
 when they reconnect. Previously public content cannot be made secret by deleting
-it later. Changing sharing scope requires delete/recreate. Helm `.prov` files are
+it later. Changing sharing scope requires delete/recreate (a peer-scoped source's
+`peers` list can be edited). Helm `.prov` files are
 not proxied. The project has one public coordinator, without leader election.
